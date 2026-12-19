@@ -28,8 +28,8 @@ Syncthing, a cloud folder, or a USB cable.
 - **Back:**
   - the dictionary form and a short gloss
   - tags for frequency and register, and how often you have looked the word up
-  - what the word means in this sentence, a natural and a literal translation, and the
-    etymology (Spanish and French)
+  - what the word means in this sentence, a natural and a literal translation, and an
+    etymology where a dictionary source supports it (see [Languages](#languages))
   - a collocation or idiom, if there is one, and related words
   - at the bottom, the book, author and position ("Chapter XII, 40% in · 57% through the
     book", or the printed edition's page when the book has a page list), then the
@@ -123,6 +123,20 @@ It only works while Anki is open, and waits quietly when it isn't. Desktop notif
 gets old) use `notify-send` on Linux and `osascript` on macOS. Elsewhere they only go to
 the log.
 
+## Languages
+
+- **The book's language is detected for each lookup**, so any language the model knows
+  works, and a book that mixes languages is fine. Each card is tagged with its language
+  (e.g. `lang::italian`).
+- **`native-language`** (default English) is the language the cards are written in:
+  meanings, translations and the machine translation of the paragraph.
+- **Etymologies** are written only from a real dictionary entry, never from the model's
+  memory alone, because models make up plausible word histories. So far the importer
+  knows dictionary sources for **Spanish** ([rae-api.com](https://rae-api.com)) and
+  **French** ([portail-lexical.fr](https://www.portail-lexical.fr)). For other languages
+  the etymology line is left out. Adding a source for another language is a small,
+  self-contained change in `DictionaryEvidence`, and contributions are welcome.
+
 ## Choosing what becomes a card
 
 - **`since = 2026-12-01`**: only lookups from that date on.
@@ -143,10 +157,10 @@ have not changed. Tag a note `edited` to protect all of it.
 
 ## Cost
 
-With `openai/gpt-6-luna` through OpenRouter, a card costs about $0.0006 (December 2026):
-one request for the card and, for Spanish and French words, one for the etymology. The
-etymology is shared by every lookup of the same word. A thousand lookups cost well under a
-dollar. A local model costs nothing.
+With `openai/gpt-6-luna` through OpenRouter, a card costs about $0.0006 (December 2026).
+That's one request for the card, plus one for the etymology in languages that have a
+dictionary source; every lookup of the same word shares that one. A thousand lookups
+cost well under a dollar. A local model costs nothing.
 
 ## Privacy
 
@@ -157,9 +171,8 @@ The importer sends the following to the language model provider you choose:
 - the book title
 - the published translation, if there is one
 
-For etymologies it looks up the word (only the word) at [rae-api.com](https://rae-api.com)
-(Spanish) or [portail-lexical.fr](https://www.portail-lexical.fr) (French). Neither is an
-official dictionary API. Set `dictionary = false` to turn that off.
+For etymologies it looks up the word (only the word) at the dictionary source for its
+language (see [Languages](#languages)). These are not official dictionary APIs. Set `dictionary = false` to turn that off.
 
 Nothing else leaves your computer, and the plugin itself sends nothing anywhere.
 
