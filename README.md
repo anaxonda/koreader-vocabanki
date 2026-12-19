@@ -42,7 +42,7 @@ again only raises the count.
 
 ### Bilingual books
 
-If you read books made by [bitextual](https://github.com/wydengyre/bitextual), where every
+If you read books made by [bitextual-epub](https://github.com/anaxonda/bitextual-epub), where every
 paragraph links to its published translation in a footnote (↔), the plugin saves that
 translation with the lookup. The card then uses it: the model reads the published
 translation when explaining the word, which catches regional and figurative senses a model
