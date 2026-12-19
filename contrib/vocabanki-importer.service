@@ -1,0 +1,14 @@
+# systemd user service. Install:
+#   cp contrib/vocabanki-importer.service ~/.config/systemd/user/
+#   systemctl --user enable --now vocabanki-importer.service
+[Unit]
+Description=vocabanki: import KOReader lookups into Anki
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/vocabanki-importer --config %h/.config/vocabanki/config.toml
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

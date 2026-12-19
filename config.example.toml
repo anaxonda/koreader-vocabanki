@@ -1,0 +1,39 @@
+# vocabanki importer settings. Copy to ~/.config/vocabanki/config.toml.
+# Every key is a command-line option without the leading dashes; options
+# given on the command line win over this file.
+
+# The file the KOReader plugin exports (wherever your sync tool puts it).
+input = "~/Sync/vocabanki/vocabulary_anki.tsv"
+
+# The language model. Providers: "openai", "openrouter", or "compatible"
+# (any OpenAI-compatible server, e.g. a local Ollama: set llm-base-url).
+llm-provider = "openrouter"
+llm-model = "openai/gpt-6-luna"
+# llm-base-url = "http://localhost:11434/v1"
+
+# API keys are read from the environment or from this file, as NAME=value
+# lines: OPENAI_API_KEY, OPENROUTER_API_KEY, or LLM_API_KEY for "compatible".
+env-file = "~/.config/vocabanki/env"
+
+# The language the cards are written in. Lookups in this language are
+# skipped unless skip-language says otherwise (use ["none"] to keep all).
+native-language = "English"
+# skip-language = ["English", "German"]
+
+# Only some lookups (all optional):
+# since = 2026-12-01
+# book = ["Quijote"]            # titles containing any of these
+# skip-book = ["Manual"]        # titles containing none of these
+
+# Etymologies from online dictionaries (Spanish: rae-api.com, French:
+# portail-lexical.fr). Set to false to send nothing there.
+dictionary = true
+
+# Bilingual EPUBs (bitextual footnote format) for lookups exported without
+# their published translation. Files or folders.
+# bitext = ["~/Books/bilingual"]
+
+deck = "KOReader Vocab"
+model = "KOReader Vocab"
+front-hint = true
+production-cards = false
