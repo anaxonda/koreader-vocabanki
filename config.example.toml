@@ -28,6 +28,10 @@ native-language = "English"
 # Etymologies from online dictionaries (Spanish: rae-api.com, French:
 # portail-lexical.fr). Set to false to send nothing there.
 dictionary = true
+# Without a dictionary entry (other languages, or a word it lacks):
+# "dictionary" leaves the etymology out, "model" lets the model write one,
+# labelled "unverified" on the card, "off" turns etymologies off.
+etymology = "dictionary"
 
 # Bilingual EPUBs (bitextual footnote format) for lookups exported without
 # their published translation. Files or folders.

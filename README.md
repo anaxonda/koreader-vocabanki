@@ -133,9 +133,16 @@ the log.
 - **Etymologies** are written only from a real dictionary entry, never from the model's
   memory alone, because models make up plausible word histories. So far the importer
   knows dictionary sources for **Spanish** ([rae-api.com](https://rae-api.com)) and
-  **French** ([portail-lexical.fr](https://www.portail-lexical.fr)). For other languages
-  the etymology line is left out. Adding a source for another language is a small,
-  self-contained change in `DictionaryEvidence`, and contributions are welcome.
+  **French** ([portail-lexical.fr](https://www.portail-lexical.fr)). Adding a source for
+  another language is a small, self-contained change in `DictionaryEvidence`, and
+  contributions are welcome.
+- **`etymology`** chooses what happens without a dictionary entry:
+  - `"dictionary"` (default): no etymology line.
+  - `"model"`: the model writes one from what it knows, and the card labels it
+    *Etymology · unverified*. Models are good at well-known compounds and loanwords
+    ("Fernweh": "fern" + "Weh", modelled on "Heimweh") and unreliable on obscure words,
+    so treat these as a hint. A dictionary entry is always used when there is one.
+  - `"off"`: no etymologies at all, and no dictionary lookups.
 
 ## Choosing what becomes a card
 

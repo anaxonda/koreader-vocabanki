@@ -462,6 +462,45 @@ class ImporterFlowTests(unittest.TestCase):
         self.assertFalse(keep.wants({"created_at": "200", "book_title": "Novelas ejemplares"}))
         self.assertTrue(IMPORTER.RowFilter().wants({}))
 
+    def test_model_etymology_only_without_dictionary_evidence(self):
+        class Dictionary:
+            conn = None
+
+            def __init__(self, evidence):
+                self.evidence = evidence
+
+            def lookup(self, language, lemma, pos):
+                return self.evidence
+
+        def client(mode, evidence):
+            c = IMPORTER.OpenAIClient("key", "gpt-6-luna", Dictionary(evidence), min_interval=0,
+                                      provider="openrouter", etymology=mode)
+            prompts = []
+
+            def fake(prompt, fields, occurrence_id, kind):
+                prompts.append(kind)
+                if kind == "etymology":
+                    return {"etymology": "From Latin “ex”." if "No dictionary entry" in prompt else "Per the entry."}
+                return {f: "" for f in fields} | {"source_language": "Italian", "gloss": "x",
+                                                  "dictionary_lemma": "parola"}
+            c._request_json = fake
+            return c, prompts
+
+        row = {"occurrence_id": "a", "word": "parola", "context": "una parola"}
+        c, prompts = client("model", "")
+        out = c.enrich(row)
+        self.assertEqual((out["etymology"], out["etymology_unverified"]), ("From Latin “ex”.", "1"))
+        self.assertEqual(IMPORTER.note_fields(row, out, "m")["EtymologyNote"], "unverified")
+        c, _ = client("model", "entry text")  # a dictionary entry wins, not marked
+        out = c.enrich(row)
+        self.assertEqual(out["etymology"], "Per the entry.")
+        self.assertFalse(out.get("etymology_unverified"))
+        c, _ = client("dictionary", "")
+        self.assertEqual(c.enrich(row)["etymology"], "")
+        c, prompts = client("off", "entry text")
+        self.assertEqual(c.enrich(row)["etymology"], "")
+        self.assertEqual(prompts, ["card"])
+
     def test_busy_anki_editor_does_not_count_against_the_row(self):
         importer = self.importer(FakeClient())
         original = self.anki.call
@@ -672,6 +711,16 @@ class ArgsTests(unittest.TestCase):
             config.write_text('since = 2026-12-01\nbook = "Quijote"\n')
             parsed = IMPORTER.parse_args(["--config", str(config)])
             self.assertEqual((parsed.since, parsed.books), (IMPORTER.parse_date("2026-12-01"), ["Quijote"]))
+
+    def test_etymology_option(self):
+        import tempfile
+        self.assertEqual(args().etymology, "dictionary")
+        self.assertEqual(args("--etymology", "model").etymology, "model")
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "c.toml"
+            config.write_text('etymology = "guess"\n')
+            with self.assertRaises(SystemExit):
+                IMPORTER.parse_args(["--config", str(config)])
 
     def test_compatible_provider_needs_a_base_url(self):
         with self.assertRaises(SystemExit):

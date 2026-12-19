@@ -93,6 +93,7 @@ FIELDS = [
     "WordFamilyMeanings",
     "RegisterTone",
     "Etymology",
+    "EtymologyNote",
     "TextCorrection",
     "BookTitle",
     "ContextMode",
@@ -152,6 +153,7 @@ CARD_CSS = """
 .correction { border-left: 3px solid #b78324; padding-left: .7em; }
 .meta { color: #666; font-size: 14px; margin-top: 1em; line-height: 1.5; }
 .label { color: #666; font-size: 13px; text-transform: uppercase; }
+.unverified { text-transform: none; font-style: italic; }
 /* Night mode: the small grey text needs more contrast on a dark background. */
 .nightMode .label, .nightMode .meta, .nightMode .headword .pos, .nightMode .hint { color: #aaa; }
 .nightMode .source, .nightMode .front-hint { color: #999; }
@@ -183,7 +185,7 @@ RECOGNITION_BACK = (
 <div class="translation"><div class="label">Natural translation</div>{{ContextTranslation}}</div>
 <div class="translation"><div class="label">Literal translation</div>{{LiteralTranslation}}</div>
 {{#TextCorrection}}<div class="language-note correction"><div class="label">Probable text correction</div>{{TextCorrection}}</div>{{/TextCorrection}}
-{{#Etymology}}<div class="language-note"><div class="label">Etymology</div>{{Etymology}}</div>{{/Etymology}}
+{{#Etymology}}<div class="language-note"><div class="label">Etymology{{#EtymologyNote}} <span class="unverified">· {{EtymologyNote}}</span>{{/EtymologyNote}}</div>{{Etymology}}</div>{{/Etymology}}
 <div class="meta">
 {{#Collocation}}<div><b>Collocation:</b> {{Collocation}}</div>{{/Collocation}}
 {{#Idiom}}<div><b>Idiom:</b> {{Idiom}}</div>{{/Idiom}}
@@ -432,7 +434,9 @@ class OpenAIClient:
         provider: str = "openai",
         native_language: str = DEFAULT_NATIVE_LANGUAGE,
         base_url: str = "",
+        etymology: str = "dictionary",
     ) -> None:
+        self.etymology_mode = etymology
         self.api_key = api_key
         self.provider = provider
         self.native_language = native_language
@@ -630,22 +634,27 @@ class OpenAIClient:
             enrichment_prompt(row, self.native_language), MODEL_FIELDS, occurrence_id, "card"
         )
         enrichment = normalize_enrichment(raw)
+        lemma = str(raw.get("dictionary_lemma", ""))
         evidence = ""
-        if self.dictionary is None:  # dictionary lookups switched off
+        if self.etymology_mode == "off":
             return enforce_evidence_policy(enrichment, False)
-        try:
-            evidence = self.dictionary.lookup(
-                enrichment["source_language"],
-                str(raw.get("dictionary_lemma", "")),
-                str(raw.get("dictionary_pos", "")),
-            )
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            log(f"dictionary lookup unavailable for {occurrence_id}: {exc}")
+        if self.dictionary is not None:
+            try:
+                evidence = self.dictionary.lookup(
+                    enrichment["source_language"], lemma, str(raw.get("dictionary_pos", ""))
+                )
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                log(f"dictionary lookup unavailable for {occurrence_id}: {exc}")
         if evidence:
-            enrichment["etymology"] = self._etymology(
-                row, enrichment, evidence, occurrence_id, str(raw.get("dictionary_lemma", ""))
-            )
-        return enforce_evidence_policy(enrichment, bool(evidence))
+            enrichment["etymology"] = self._etymology(row, enrichment, evidence, occurrence_id, lemma)
+            return enforce_evidence_policy(enrichment, True)
+        if self.etymology_mode == "model" and enrichment.get("source_language", "uncertain") != "uncertain":
+            # No dictionary entry: the model writes it from what it knows,
+            # and the card marks it unverified.
+            enrichment["etymology"] = self._etymology(row, enrichment, "", occurrence_id, lemma)
+            enrichment["etymology_unverified"] = "1" if enrichment["etymology"] else ""
+            return enforce_evidence_policy(enrichment, True)
+        return enforce_evidence_policy(enrichment, False)
 
 
 def _etymology_cache_key(model: str, enrichment: dict[str, str], evidence: str, lemma: str) -> str:
@@ -1216,6 +1225,8 @@ def etymology_prompt(
     row: dict[str, str], enrichment: dict[str, str], evidence: str,
     native: str = DEFAULT_NATIVE_LANGUAGE,
 ) -> str:
+    if not evidence:
+        return model_etymology_prompt(row, enrichment, native)
     return f"""Write a concise {native} etymology for an Anki vocabulary card.
 
 Return strict JSON with the single key etymology.
@@ -1236,6 +1247,30 @@ Context: {row.get('context', '')}
 
 Dictionary evidence:
 {evidence}
+"""
+
+
+def model_etymology_prompt(
+    row: dict[str, str], enrichment: dict[str, str], native: str = DEFAULT_NATIVE_LANGUAGE,
+) -> str:
+    """No dictionary entry is available: the model writes the etymology from
+    what it knows, kept to well-established facts."""
+    return f"""Write a concise {native} etymology for an Anki vocabulary card. No dictionary entry is available, so rely on well-established etymological knowledge.
+
+Return strict JSON with the single key etymology.
+
+Requirements:
+- State only what standard etymological dictionaries agree on. Leave out dates, intermediate forms and cognates you are not sure of; a short, safe etymology is better than a detailed, doubtful one.
+- Select the homonym and sense matching the supplied context, and connect the historical meaning to it when that is well established.
+- For compounds and derivations, name the parts and what they add.
+- Do not include citations, source names, Markdown links, URLs, or attribution.
+- Write in {native}. Keep source-language forms as quoted words.
+- If the origin is unknown, disputed, or you are not confident, return an empty string.
+
+Language: {enrichment.get('source_language', '')}
+Target word: {row.get('word', '')}
+Contextual definition: {enrichment.get('definition', '')}
+Context: {row.get('context', '')}
 """
 
 
@@ -1611,6 +1646,7 @@ def note_fields(
         "WordFamilyMeanings": esc(enrichment.get("word_family_meanings", "")),
         "RegisterTone": esc(enrichment.get("register_tone", "")),
         "Etymology": esc(enrichment.get("etymology", "")),
+        "EtymologyNote": "unverified" if enrichment.get("etymology_unverified") and enrichment.get("etymology") else "",
         "TextCorrection": esc(enrichment.get("text_correction", "")),
         "BookTitle": esc(row.get("book_title", "")),
         "ContextMode": esc(row.get("context_mode", "")),
@@ -2189,6 +2225,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="make notes without the language model (no explanations)")
     parser.add_argument("--native-language", default=DEFAULT_NATIVE_LANGUAGE,
                         help="the language cards are written in (default: %(default)s)")
+    parser.add_argument("--etymology", choices=["dictionary", "model", "off"], default="dictionary",
+                        help="dictionary: only from a dictionary entry (default); model: also let the "
+                             "model write one, marked unverified, when no entry is found; off: none")
     parser.add_argument("--dictionary", action=argparse.BooleanOptionalAction, default=True,
                         help="look up etymologies in online dictionaries (Spanish: rae-api.com, "
                         "French: portail-lexical.fr); --no-dictionary turns this off")
@@ -2265,6 +2304,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args.skip_languages = [lang for lang in args.skip_languages if lang.casefold() != "none"]
     if args.llm_provider == "compatible" and not args.llm_base_url:
         parser.error("--llm-provider compatible needs --llm-base-url")
+    for action in parser._actions:  # values from the config file skip argparse's checks
+        value = getattr(args, action.dest, None)
+        if action.choices and value is not None and value not in action.choices:
+            parser.error(f"{action.dest.replace('_', '-')} must be one of {', '.join(action.choices)}, not {value!r}")
     return args
 
 
@@ -2287,6 +2330,7 @@ def main(argv: list[str]) -> int:
             provider=args.llm_provider,
             native_language=args.native_language,
             base_url=args.llm_base_url,
+            etymology=args.etymology,
         )
     importer = Importer(
         conn, anki, client, args.deck, args.model, args.skip_languages, args.production_cards,
