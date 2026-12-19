@@ -12,7 +12,7 @@ describe("vocabanki paragraph translations", function()
     local NOTES = page([[<aside id="n1" epub:type="footnote" class="bitextual-translation-note"><p>In a village of La Mancha, the name of which I have no desire to call to mind, there lived not long since one of those gentlemen that keep a lance in the lance-rack, an old buckler, a lean hack, and a greyhound for coursing.</p><a href="ch.xhtml#n1-ref">Back</a></aside>]]
         .. [[<aside id="n2" epub:type="footnote" class="bitextual-translation-note"><p>He had in his house a housekeeper past forty, a niece under twenty, and a lad for the field and market-place, who used to saddle the hack as well as handle the bill-hook.</p></aside>]])
 
-    local function makeEpub(path, body)
+    local function makeEpub(path, body, notes)
         local writer = Archiver.Writer:new{}
         assert(writer:open(path, "epub"))
         writer:addFileFromMemory("mimetype", "application/epub+zip")
@@ -20,7 +20,7 @@ describe("vocabanki paragraph translations", function()
         writer:addFileFromMemory("META-INF/container.xml", CONTAINER)
         writer:addFileFromMemory("OEBPS/content.opf", OPF)
         writer:addFileFromMemory("OEBPS/ch.xhtml", page(body))
-        writer:addFileFromMemory("OEBPS/notes.xhtml", NOTES)
+        writer:addFileFromMemory("OEBPS/notes.xhtml", notes or NOTES)
         writer:close()
     end
 
@@ -29,9 +29,9 @@ describe("vocabanki paragraph translations", function()
         doc:loadDocument()
         doc:render()
         local hits = doc:findAllText(word, true, 0, 1, false, 0)
-        local translation, source = Reference.fromSelection(doc, hits[1].start, word)
+        local translation, source, kind = Reference.fromSelection(doc, hits[1].start, word)
         doc:close()
-        return translation, source
+        return translation, source, kind
     end
 
     setup(function()
@@ -67,6 +67,19 @@ describe("vocabanki paragraph translations", function()
         assert.are.same("In a village of La Mancha, the name of which I have no desire to call to mind, there lived not long since one of those gentlemen that keep a lance in the lance-rack, an old buckler, a lean hack, and a greyhound for coursing.", lookup(path, "astillero"))
         local _, source = lookup(path, "astillero")
         assert.are.same("En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor.", source)
+    end)
+
+    it("tells machine-made translations apart (bitextual-epub --translate)", function()
+        local body = "<p>Tenía en su casa una ama que pasaba de los cuarenta, y una sobrina que no llegaba a los veinte, y un mozo de campo y plaza, que así ensillaba el rocín como tomaba la podadera. " .. ref(2) .. "</p>"
+        local published = tmp .. "/published.epub"
+        makeEpub(published, body)
+        local _, _, kind = lookup(published, "podadera")
+        assert.is_nil(kind)
+        local machine = tmp .. "/machine.epub"
+        makeEpub(machine, body, (NOTES:gsub('class="bitextual%-translation%-note"', 'class="bitextual-translation-note bitextual-machine-translation"')))
+        local translation, _, machine_kind = lookup(machine, "podadera")
+        assert.are.same("machine", machine_kind)
+        assert.truthy(translation:find("housekeeper past forty", 1, true))
     end)
 
     it("reads books made by the first bitextual version (class note-ref)", function()

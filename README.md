@@ -49,6 +49,10 @@ translation when explaining the word, which catches regional and figurative sens
 gets wrong on its own. The bottom of the card shows the original paragraph next to the
 published translation.
 
+Books that bitextual-epub machine-translated (its `--translate` mode) work the same way,
+but their notes are marked as machine-made: the card says "machine translation", and the
+model is told the translation is only a guide.
+
 For other books, the plugin saves the paragraph and the model translates it, marked
 "machine translation" on the card. You can turn this off in the plugin settings.
 

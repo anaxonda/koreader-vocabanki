@@ -902,8 +902,9 @@ class ProviderTests(unittest.TestCase):
 
 
 
-def write_bitext_epub(path, spans=False):
-    """A minimal EPUB in the bitextual footnotes format."""
+def write_bitext_epub(path, spans=False, machine=False):
+    """A minimal EPUB in the bitextual footnotes format (machine: as made by
+    bitextual-epub --translate)."""
     import zipfile
     ref = '<a href="ch.notes.xhtml#n{0}" class="bitextual-note-ref" epub:type="noteref">↔</a>'
     if spans:
@@ -915,6 +916,8 @@ def write_bitext_epub(path, spans=False):
     notes = ('<aside id="n1" epub:type="footnote"><p>In a village of La Mancha, the name of which I have no desire to call to mind, there lived not long since one of those gentlemen that keep a lance in the lance-rack, an old buckler, a lean hack, and a greyhound for coursing.</p>'
              '<a href="#">Back</a></aside>'
              '<aside id="n2" epub:type="footnote"><p>He had in his house a housekeeper past forty, a niece under twenty, and a lad for the field and market-place, who used to saddle the hack as well as handle the bill-hook.</p></aside>')
+    if machine:
+        notes = notes.replace('epub:type="footnote"', 'epub:type="footnote" class="bitextual-translation-note bitextual-machine-translation"')
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("OEBPS/content.opf", "<package><metadata><dc:title>Don Quijote de la Mancha</dc:title></metadata></package>")
         z.writestr("OEBPS/Text/ch.xhtml", f"<html><body>{body}</body></html>")
@@ -964,6 +967,39 @@ class BitextTests(unittest.TestCase):
         self.assertIn("a lean hack, and a greyhound for coursing", note["fields"]["PublishedTranslation"])
         self.assertIn("<mark>En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en <b>astillero</b>, adarga antigua, rocín flaco y galgo corredor.</mark>",
                       note["fields"]["PublishedSource"])
+
+    def test_machine_made_book_translation_is_labelled(self):
+        path = self.dir / "mt.epub"
+        write_bitext_epub(path, machine=True)
+        conn = IMPORTER.ensure_state_db(Path(":memory:"))
+        self.addCleanup(conn.close)
+        anki = FakeAnki()
+        IMPORTER.ensure_anki_shape(anki, "KOReader Vocab", "KOReader Vocab")
+        prompts = []
+
+        class SpyClient(FakeClient):
+            def enrich(self, row):
+                prompts.append(IMPORTER.enrichment_prompt(row))
+                return super().enrich(row)
+
+        bitext = IMPORTER.BitextIndex([path])
+        importer = IMPORTER.Importer(conn, anki, SpyClient(), "KOReader Vocab", "KOReader Vocab", bitext=bitext)
+        context = "En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor."
+        importer.run([make_row("a", "astillero", context)])
+        self.assertIn("machine-made", prompts[0])
+        note = next(iter(anki.notes.values()))
+        self.assertEqual(note["fields"]["MachineTranslation"], "y")
+        self.assertIn("a lean hack", note["fields"]["PublishedTranslation"])
+        # the book's own data is left as it was for the next lookup
+        self.assertEqual(bitext.lookup_with_location("Don Quijote de la Mancha", context, "astillero")[2].get("reference_kind"), "machine")
+        # a published book is not labelled
+        published = self.dir / "pub"
+        published.mkdir()
+        write_bitext_epub(published / "pub.epub")
+        row = make_row("b", "astillero", context)
+        IMPORTER.Importer(conn, FakeAnki(), FakeClient(), "KOReader Vocab", "KOReader Vocab",
+                          bitext=IMPORTER.BitextIndex([published]))._attach_bitext(row)
+        self.assertEqual(row.get("reference_kind", ""), "")
 
     def test_highlight_marks_passage_and_bolds_word(self):
         paragraph = "En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor. Tenía en su casa una ama que pasaba de los cuarenta, y una sobrina que no llegaba a los veinte, y un mozo de campo y plaza, que así ensillaba el rocín como tomaba la podadera. Frisaba la edad de nuestro hidalgo con los cincuenta años; era de complexión recia, seco de carnes, enjuto de rostro, gran madrugador y amigo de la caza."

@@ -985,10 +985,14 @@ class BitextIndex:
             title, author, spine, toc = cls._opf(epub, names)
             toc_entries, page_entries = cls._toc_entries(epub, toc)
         asides: dict[tuple[str, str], str] = {}
+        machine_notes: set[tuple[str, str]] = set()
         for name, doc in docs.items():
-            for match in re.finditer(r'<aside\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</aside>', doc, re.S):
-                text = re.sub(r"\s*(Back|↩)\s*$", "", _plain_text(match.group(2)))
-                asides[(name, match.group(1))] = text
+            for match in re.finditer(r'<aside\b([^>]*\bid="([^"]+)"[^>]*)>(.*?)</aside>', doc, re.S):
+                text = re.sub(r"\s*(Back|↩)\s*$", "", _plain_text(match.group(3)))
+                asides[(name, match.group(2))] = text
+                # bitextual-epub --translate marks its notes as machine-made
+                if "bitextual-machine-translation" in match.group(1):
+                    machine_notes.add((name, match.group(2)))
 
         # Positions are counted in characters of plain text over the linear
         # spine, so "40% into the book" matches roughly what a reader shows.
@@ -1062,6 +1066,8 @@ class BitextIndex:
                 source = _match_key(source_text)
                 if english and source:
                     location = locate(paragraph_pos) if name in doc_start else {"author": author}
+                    if (target, target_id) in machine_notes:
+                        location["reference_kind"] = "machine"
                     pairs.append((source, source_text, english, location))
         return _title_key(title), pairs
 
@@ -1095,7 +1101,7 @@ class BitextIndex:
                 if match:
                     if match[:2] not in found:
                         found.append(match[:2])
-                        location = location or match[2]
+                        location = location or dict(match[2])
                     break
         found = found[:2]
         return (
@@ -1176,6 +1182,8 @@ def row_checksum(row: dict[str, str]) -> str:
     their enrichment, whatever their occurrence id or time."""
     keys = ["word", "highlight", "context", "book_title", "context_mode", "reference_translation",
             "reference_source", "paragraph", "translate_paragraph"]
+    if row.get("reference_kind"):  # (only when set, so existing rows keep their checksum)
+        keys.append("reference_kind")
     # (author and location only change the card, not the enrichment)
     data = "\x1f".join(row.get(k, "") for k in keys)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
@@ -1329,8 +1337,14 @@ def enrichment_prompt(row: dict[str, str], native: str = DEFAULT_NATIVE_LANGUAGE
         if wants_paragraph_translation(row)
         else ""
     )
+    machine_reference = row.get("reference_kind") == "machine"
     reference_block = (
-        f"\nReference translation (published, of the surrounding paragraph):\n{reference}\n"
+        (
+            "\nReference translation (machine-made, of the surrounding paragraph; "
+            f"a guide only, correct it where it is wrong):\n{reference}\n"
+            if machine_reference
+            else f"\nReference translation (published, of the surrounding paragraph):\n{reference}\n"
+        )
         if reference
         else ""
     )
@@ -1546,11 +1560,14 @@ def context_blank(row: dict[str, str]) -> str:
 def bitext_fields(row: dict[str, str], enrichment: dict[str, str]) -> dict[str, str]:
     """The bottom block: the book's paragraph next to its published translation,
     or, failing that, next to the model's translation when one was asked for."""
-    machine = not row.get("reference_translation") and bool(enrichment.get("paragraph_translation"))
+    model_made = not row.get("reference_translation") and bool(enrichment.get("paragraph_translation"))
     translation = row.get("reference_translation") or (
-        enrichment.get("paragraph_translation", "") if machine else ""
+        enrichment.get("paragraph_translation", "") if model_made else ""
     )
-    source = row.get("reference_source", "") if not machine else row.get("paragraph", "")
+    source = row.get("reference_source", "") if not model_made else row.get("paragraph", "")
+    # Machine-made either way: by the model for this card, or in the book
+    # (a bitextual-epub --translate book).
+    machine = model_made or (bool(translation) and row.get("reference_kind") == "machine")
     if not translation:
         return {"PublishedTranslation": "", "PublishedSource": "", "MachineTranslation": ""}
     return {
@@ -2225,9 +2242,12 @@ class Importer:
         source, english, location = self.bitext.lookup_with_location(
             row.get("book_title", ""), row.get("context", ""), row.get("word", "")
         )
+        kind = location.pop("reference_kind", "")
         if not row.get("reference_translation"):
             row["reference_translation"] = english
             row["reference_source"] = source if english else ""
+            if english and kind:
+                row["reference_kind"] = kind
         # The plugin's own location wins; the EPUB fills in what it lacks.
         for key, value in location.items():
             if value and not row.get(key):

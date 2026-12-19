@@ -211,7 +211,7 @@ function VocabAnki:onWordLookedUp(word, title)
     if not self.settings.enabled or not word or word == "" then return end
     local ok, err = pcall(function()
         local context, method, prev_context, next_context, selected_text
-        local reference, reference_source, paragraph
+        local reference, reference_source, reference_kind, paragraph
         local location = {}
         local selected_pos = self.ui.highlight and self.ui.highlight.selected_text
             and self.ui.highlight.selected_text.pos0
@@ -221,10 +221,10 @@ function VocabAnki:onWordLookedUp(word, title)
             context, method, prev_context, next_context, selected_text =
                 Context.extract(self.ui, word, self.settings.context_mode)
             local selected = self.ui.highlight.selected_text
-            local ok_ref, result, source = pcall(Reference.fromSelection, self.ui.document,
+            local ok_ref, result, source, kind = pcall(Reference.fromSelection, self.ui.document,
                 selected and selected.pos0, selected_text or word)
             if ok_ref then
-                reference, reference_source = result, source
+                reference, reference_source, reference_kind = result, source, kind
             else
                 logger.warn("vocabanki: reading the paragraph translation failed:", result)
             end
@@ -249,6 +249,7 @@ function VocabAnki:onWordLookedUp(word, title)
             follows_vocabbuilder = vocabbuilderEnabled(),
             reference_translation = reference,
             reference_source = reference_source,
+            reference_kind = reference_kind,
             paragraph = paragraph,
             translate_paragraph = paragraph ~= nil,
             author = location.author,

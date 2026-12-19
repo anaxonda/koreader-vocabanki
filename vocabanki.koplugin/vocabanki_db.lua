@@ -36,6 +36,8 @@ local SCHEMA = [[
         -- Published translation of the paragraph (bilingual EPUBs), if any.
         reference_translation TEXT,
         reference_source TEXT,
+        -- "machine" when that translation is machine-made (bitextual-epub --translate).
+        reference_kind   TEXT,
         -- The paragraph, and whether to machine-translate it when there is
         -- no published translation (the setting at lookup time).
         paragraph        TEXT,
@@ -58,6 +60,7 @@ local TSV_COLUMNS = {
     "context_mode", "context_method", "created_at", "updated_at",
     "source_path", "source_location", "origin", "reference_translation", "reference_source",
     "paragraph", "translate_paragraph", "author", "chapter", "chapter_percent", "book_percent", "page",
+    "reference_kind",
 }
 
 local migrated_paths = {}
@@ -82,6 +85,7 @@ function DB:open()
             chapter_percent = "INTEGER",
             book_percent = "INTEGER",
             page = "TEXT",
+            reference_kind = "TEXT",
         }
         for column, ddl in pairs(added) do
             if not columns[column] then
@@ -135,8 +139,8 @@ function DB:insertOccurrence(entry, shared_conn)
              context_mode, context_method, context, highlight, prev_context,
              next_context, source_path, source_location, origin, follows_vocabbuilder,
              reference_translation, reference_source, paragraph, translate_paragraph,
-             author, chapter, chapter_percent, book_percent, page)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+             author, chapter, chapter_percent, book_percent, page, reference_kind)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     ]])
     stmt:bind(entry.occurrence_id, entry.word, entry.book_title, entry.time, entry.time,
         entry.context_mode, entry.context_method, entry.context, entry.highlight,
@@ -144,7 +148,8 @@ function DB:insertOccurrence(entry, shared_conn)
         entry.origin or "lookup", entry.follows_vocabbuilder and 1 or 0,
         entry.reference_translation, entry.reference_source, entry.paragraph,
         entry.translate_paragraph and 1 or 0,
-        entry.author, entry.chapter, entry.chapter_percent, entry.book_percent, entry.page)
+        entry.author, entry.chapter, entry.chapter_percent, entry.book_percent, entry.page,
+        entry.reference_kind)
     stmt:step()
     stmt:close()
     if not shared_conn then conn:close() end
@@ -252,7 +257,7 @@ function DB:exportTSV(path, follow_deletes)
         SELECT occurrence_id, word, highlight, context, book_title, context_mode,
                context_method, create_time, update_time, source_path, source_location, origin,
                reference_translation, reference_source, paragraph, translate_paragraph,
-               author, chapter, chapter_percent, book_percent, page
+               author, chapter, chapter_percent, book_percent, page, reference_kind
         FROM occurrence %s
         ORDER BY create_time, occurrence_id;
     ]], where))
@@ -283,6 +288,7 @@ function DB:exportTSV(path, follow_deletes)
             tsvField(results.chapter_percent[i]),
             tsvField(results.book_percent[i]),
             tsvField(results.page[i]),
+            tsvField(results.reference_kind[i]),
         }, "\t"))
     end
 

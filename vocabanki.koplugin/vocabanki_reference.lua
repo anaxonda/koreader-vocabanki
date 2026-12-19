@@ -77,9 +77,13 @@ local function cleanTranslation(text)
     return text
 end
 
+-- bitextual-epub marks machine-made translations (its --translate mode).
+local MACHINE_CLASS = "bitextual%-machine%-translation"
+
 --[[--
-Returns the translation for the paragraph holding the selection, and the
-paragraph's own text, or nil.
+Returns the translation for the paragraph holding the selection, the
+paragraph's own text, and "machine" when the translation is machine-made;
+or nil.
 @param document a CreDocument
 @string pos0 XPointer of the selection start
 @string selected_text the looked-up text, to pick among several paragraphs
@@ -97,7 +101,9 @@ function Reference.fromSelection(document, pos0, selected_text)
             if not segment then return nil end
             local translation = cleanTranslation(document:getTextFromXPointer(segment.href))
             if not translation then return nil end
-            return translation, cleanTranslation(segment.text)
+            local note_html = document:getHTMLFromXPointer(segment.href, 0x0, false)
+            local kind = note_html and note_html:find(MACHINE_CLASS) and "machine" or nil
+            return translation, cleanTranslation(segment.text), kind
         end
         xp = parentXPointer(xp)
     end
