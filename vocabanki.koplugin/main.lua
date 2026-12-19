@@ -274,11 +274,11 @@ VocabAnki.onExit = VocabAnki.onSuspend
 
 function VocabAnki:statusText()
     local lines = {
-        T(_("Recorded lookups: %1"), DB:count()),
+        T(_("Words recorded: %1"), DB:count()),
         T(_("Export file: %1"), self:exportPath()),
     }
     if self.settings.last_export_time then
-        table.insert(lines, T(_("Last export: %1 (%2 rows)"),
+        table.insert(lines, T(_("Last export: %1 (%2 words)"),
             os.date("%Y-%m-%d %H:%M", self.settings.last_export_time), self.settings.last_export_count or 0))
     else
         table.insert(lines, _("Last export: never"))
@@ -295,7 +295,8 @@ function VocabAnki:addToMainMenu(menu_items)
         sorting_hint = "more_tools",
         sub_item_table = {
             {
-                text = _("Record lookups"),
+                text = _("Record looked-up words"),
+                help_text = _([[Every word you look up in the dictionary is saved with its sentence and its place in the book, and written to the export file for the vocabanki importer on your computer.]]),
                 checked_func = function() return self.settings.enabled end,
                 callback = function()
                     self.settings.enabled = not self.settings.enabled
@@ -304,8 +305,9 @@ function VocabAnki:addToMainMenu(menu_items)
             },
             {
                 text_func = function()
-                    return T(_("Context: %1"), Context.modeLabel(self.settings.context_mode, _))
+                    return T(_("Text saved with each word: %1"), Context.modeLabel(self.settings.context_mode, _))
                 end,
+                help_text = _([[Tap to switch between the sentence, the sentence with the ones before and after it, and the whole paragraph. This text becomes the front of the card.]]),
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
                     self.settings.context_mode = Context.nextMode(self.settings.context_mode)
@@ -323,7 +325,8 @@ function VocabAnki:addToMainMenu(menu_items)
                 end,
             },
             {
-                text = _("Leave out words removed from vocabulary builder"),
+                text = _("Remove words I delete in Vocabulary builder"),
+                help_text = _([[When you delete a word in KOReader's Vocabulary builder, it is also removed from the export, and the importer suspends its Anki card.]]),
                 checked_func = function() return self.settings.follow_vocabbuilder_deletes end,
                 callback = function()
                     self.settings.follow_vocabbuilder_deletes = not self.settings.follow_vocabbuilder_deletes
@@ -333,13 +336,14 @@ function VocabAnki:addToMainMenu(menu_items)
             },
             {
                 text = _("Export file location"),
+                help_text = _([[The file the importer on your computer reads. Your sync tool has to copy it there.]]),
                 keep_menu_open = true,
                 callback = function()
                     local dialog
                     dialog = InputDialog:new{
                         title = _("Export file location"),
                         input = self:exportPath(),
-                        description = _("Leave empty for the default location. The desktop importer must read the same file (its --input)."),
+                        description = _("Where the file for the importer is written. Put it in a folder your sync tool (Syncthing, a cloud folder) copies to your computer, and set the importer's input to the copy there. Leave empty for the default."),
                         buttons = {{
                             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
                             { text = _("Choose folder…"), callback = function()
@@ -401,7 +405,7 @@ function VocabAnki:addToMainMenu(menu_items)
                 end,
             },
             {
-                text = _("Export now"),
+                text = _("Write export file now"),
                 keep_menu_open = true,
                 callback = function()
                     self:exportNow()
@@ -410,6 +414,7 @@ function VocabAnki:addToMainMenu(menu_items)
             },
             {
                 text = _("Status"),
+                help_text = _([[How many words are recorded, where the export file is, and when it was last written.]]),
                 keep_menu_open = true,
                 callback = function()
                     UIManager:show(InfoMessage:new{ text = self:statusText() })

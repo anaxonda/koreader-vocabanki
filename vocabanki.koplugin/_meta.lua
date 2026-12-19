@@ -1,5 +1,5 @@
 local _ = require("gettext")
 return {
     fullname = _("Vocabulary to Anki"),
-    description = _([[Records every dictionary lookup with its sentence and exports them as a TSV file for importing into Anki.]]),
+    description = _([[Saves each word you look up with its sentence and its place in the book, for the vocabanki importer to turn into Anki cards.]]),
 }

@@ -34,7 +34,7 @@ Syncthing, a cloud folder, or a USB cable.
   - at the bottom, the book, author and position ("Chapter XII, 40% in · 57% through the
     book", or the printed edition's page when the book has a page list), then the
     paragraph next to its translation, with your sentence highlighted in both
-- An optional second card type asks you to fill in the word.
+- An optional second card type asks you to fill in the word (`fill-in-cards = true`).
 
 Every lookup gets its own card: looking a word up again in another sentence makes another
 card, and both show "Looked up 2 times". Looking up the same word in the same sentence
@@ -74,13 +74,15 @@ From then on every dictionary lookup is recorded. The settings are in
 
 | Setting | |
 |---|---|
-| Record lookups | On or off. |
-| Context | Containing sentence, sentence ±1, or paragraph. |
-| Translate paragraph when the book has no published translation | Saves the paragraph so the importer can translate it. |
-| Leave out words removed from vocabulary builder | Deleting a word in KOReader's vocabulary builder also removes it from the export. |
-| Export file location | Where the file is written; "Choose folder…" opens a folder browser. The default is a `vocabanki` folder in your home folder. Put it somewhere your sync tool picks up. |
-| Add earlier words from vocabulary builder | Adds words you looked up before installing the plugin, using the context KOReader's vocabulary builder kept. It says how many first, and asks. |
-| Export now / Status | |
+| Record looked-up words | On or off. |
+| Text saved with each word | Tap to switch: the sentence, the sentence with its neighbours, or the paragraph. It becomes the front of the card. |
+| Translate paragraph when the book has no published translation | Saves the paragraph so the importer can add a machine translation to the card. |
+| Remove words I delete in Vocabulary builder | Deleting a word in KOReader's Vocabulary builder also removes it from the export, and the importer suspends its card. |
+| Export file location | Where the file for the importer is written; "Choose folder…" opens a folder browser. The default is a `vocabanki` folder in your home folder. Put it somewhere your sync tool copies to your computer. |
+| Add earlier words from vocabulary builder | Adds words you looked up before installing the plugin, with the context the Vocabulary builder kept. It says how many first, and asks. |
+| Write export file now / Status | |
+
+Long-press any item for its explanation.
 
 The plugin also writes a small `vocabanki_heartbeat.txt` next to the export once a day.
 The importer warns you when it gets old, so you notice if the plugin stopped working, for
@@ -108,7 +110,9 @@ vocabanki-importer --once      # import once and exit
 vocabanki-importer             # keep running and import whenever the file changes
 ```
 
-Every option can also be given on the command line; see `vocabanki-importer --help`.
+[`config.example.toml`](config.example.toml) explains every setting. Each one can also be
+given on the command line (`llm-model = "…"` is `--llm-model …`), which wins over the
+file; `vocabanki-importer --help` lists them by topic.
 
 ### Running it in the background
 

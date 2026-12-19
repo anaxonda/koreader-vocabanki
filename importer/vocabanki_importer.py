@@ -214,7 +214,7 @@ CARD_TEMPLATE_MAP = {
 # added to the note type with --production-cards (adding a card type makes
 # Anki ask for a one-way full sync once).
 PRODUCTION_TEMPLATE = {
-    "Name": "Production",
+    "Name": "Fill in the word",
     "Front": (
         '{{#Production}}<div class="context">{{ContextBlank}}</div>'
         '<div class="hint">{{Gloss}}</div>' + FRONT_HINT_HTML + '{{/Production}}'
@@ -1743,6 +1743,11 @@ def ensure_anki_shape(
         if field not in existing_fields:
             anki.call("modelFieldAdd", modelName=model, fieldName=field)
     existing_templates = anki.call("modelTemplates", modelName=model) or {}
+    if "Production" in existing_templates and PRODUCTION_TEMPLATE["Name"] not in existing_templates:
+        # The card type's earlier name.
+        anki.call("modelTemplateRename", modelName=model, oldTemplateName="Production",
+                  newTemplateName=PRODUCTION_TEMPLATE["Name"])
+        existing_templates = anki.call("modelTemplates", modelName=model) or {}
     if production and PRODUCTION_TEMPLATE["Name"] not in existing_templates:
         anki.call("modelTemplateAdd", modelName=model, template=PRODUCTION_TEMPLATE)
     template_map = dict(CARD_TEMPLATE_MAP)
@@ -2252,7 +2257,7 @@ class Importer:
                 except LLMQuotaExhausted as exc:
                     # Not the row's fault: leave it untouched so it runs first later.
                     self.llm_paused_until = time.time() + LLM_QUOTA_PAUSE
-                    notify("KOReader Anki import paused", f"{exc}. Retrying in an hour.")
+                    notify("vocabanki: import paused", f"{exc}. Trying again in an hour.")
                     stop = True
                     break
                 except LLMRateLimitError as exc:
@@ -2385,9 +2390,10 @@ class Watchdog:
             return
         self.last_warning = time.time()
         notify(
-            "KOReader vocabulary export is quiet",
-            f"No heartbeat from the KOReader plugin for {age / 86400:.0f} days ({self.heartbeat}). "
-            "Check that the vocabanki plugin is still installed and enabled.",
+            "vocabanki: no news from KOReader",
+            f"The KOReader plugin has not written its daily heartbeat for {age / 86400:.0f} days "
+            f"({self.heartbeat}). Check that the plugin is still installed and recording, and that "
+            "the export file still syncs here.",
         )
 
     def write_status(self, **status) -> None:
@@ -2421,125 +2427,131 @@ def load_config(path: Path) -> dict:
     return {key.replace("-", "_"): value for key, value in data.items()}
 
 
+# Older option names, still accepted on the command line and in the config file.
+RENAMED_SETTINGS = {
+    "model": "note_type",
+    "no_enrich": "no_llm",
+    "bitext": "bilingual_books",
+    "bilingual_book": "bilingual_books",
+    "production_cards": "fill_in_cards",
+    "stale_days": "warn_after_days",
+    "openai_env": "env_file",
+    "openai_model": "llm_model",
+    "skip_language": "skip_languages",
+    "book": "books",
+    "skip_book": "skip_books",
+}
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     known, _ = pre.parse_known_args(argv)
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
-                        help="TOML file with option defaults (default: %(default)s)")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT,
-                        help="the TSV file the KOReader plugin exports")
-    parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
-    parser.add_argument("--anki-url", default=DEFAULT_ANKI_URL)
-    parser.add_argument("--env-file", "--openai-env", dest="env_file", type=Path, default=DEFAULT_ENV_FILE,
-                        help="file with API keys as NAME=value lines (environment variables win)")
-    parser.add_argument(
-        "--llm-provider",
-        choices=sorted(API_KEY_NAMES),
-        default="openai",
-        help="openai, openrouter, or compatible (any OpenAI-compatible endpoint, see --llm-base-url)",
-    )
-    parser.add_argument("--llm-model", "--openai-model", dest="llm_model", default=DEFAULT_LLM_MODEL,
-                        help="model id; with openrouter, bare names get the openai/ prefix")
-    parser.add_argument("--llm-base-url", default="",
-                        help="base URL for --llm-provider compatible, e.g. http://localhost:11434/v1")
-    parser.add_argument(
-        "--llm-min-interval",
-        type=float,
-        default=DEFAULT_LLM_MIN_INTERVAL,
-        help="minimum seconds between language-model requests",
-    )
-    parser.add_argument(
-        "--llm-max-retries",
-        type=int,
-        default=DEFAULT_LLM_MAX_RETRIES,
-        help="number of in-place retries after an API 429 response",
-    )
-    parser.add_argument("--no-enrich", action="store_true",
-                        help="make notes without the language model (no explanations)")
-    parser.add_argument("--native-language", default=DEFAULT_NATIVE_LANGUAGE,
-                        help="the language cards are written in (default: %(default)s)")
-    parser.add_argument("--workers", type=int, default=6,
-                        help="language model requests to run at once (default 6; 1 = one at a time)")
-    parser.add_argument(
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, metavar="FILE",
+                        help="settings file (default: %(default)s)")
+
+    files = parser.add_argument_group("files and Anki")
+    files.add_argument("--input", type=Path, default=DEFAULT_INPUT, metavar="FILE",
+                       help="the file the KOReader plugin exports (vocabulary_anki.tsv), "
+                            "wherever your sync puts it (default: %(default)s)")
+    files.add_argument("--state", type=Path, default=DEFAULT_STATE, metavar="FILE",
+                       help="the importer's own database: what was imported, cached explanations "
+                            "(default: %(default)s)")
+    files.add_argument("--anki-url", default=DEFAULT_ANKI_URL, metavar="URL",
+                       help="AnkiConnect's address (default: %(default)s)")
+    files.add_argument("--deck", default=DEFAULT_DECK,
+                       help="Anki deck for new cards (default: %(default)s)")
+    files.add_argument("--note-type", "--model", dest="note_type", default=DEFAULT_MODEL, metavar="NAME",
+                       help="Anki note type, created if missing (default: %(default)s)")
+
+    llm = parser.add_argument_group("language model")
+    llm.add_argument("--llm-provider", choices=sorted(API_KEY_NAMES), default="openai",
+                     help="openai, openrouter, or compatible: any OpenAI-compatible server, "
+                          "such as a local Ollama (set --llm-base-url) (default: %(default)s)")
+    llm.add_argument("--llm-model", "--openai-model", dest="llm_model", default=DEFAULT_LLM_MODEL,
+                     metavar="ID", help="model id, e.g. openai/gpt-6-luna on OpenRouter (default: %(default)s)")
+    llm.add_argument("--llm-base-url", default="", metavar="URL",
+                     help="server address for --llm-provider compatible, e.g. http://localhost:11434/v1")
+    llm.add_argument("--env-file", "--openai-env", dest="env_file", type=Path, default=DEFAULT_ENV_FILE,
+                     metavar="FILE", help="file with the API key as NAME=value lines: OPENAI_API_KEY, "
+                     "OPENROUTER_API_KEY or LLM_API_KEY; the environment wins (default: %(default)s)")
+    llm.add_argument("--no-llm", "--no-enrich", dest="no_llm", action="store_true",
+                     help="make cards without the language model: sentence and book only, no explanations")
+    llm.add_argument("--workers", type=int, default=6, metavar="N",
+                     help="requests to run at once (default: %(default)s; 1 = one at a time)")
+    llm.add_argument("--llm-min-interval", type=float, default=DEFAULT_LLM_MIN_INTERVAL, metavar="SECONDS",
+                     help="minimum time between the starts of two requests (default: %(default)s)")
+    llm.add_argument("--llm-max-retries", type=int, default=DEFAULT_LLM_MAX_RETRIES, metavar="N",
+                     help="retries when the provider says to slow down (default: %(default)s)")
+
+    cards = parser.add_argument_group("what goes on the cards")
+    cards.add_argument("--native-language", default=DEFAULT_NATIVE_LANGUAGE, metavar="LANGUAGE",
+                       help="the language explanations and translations are written in (default: %(default)s)")
+    cards.add_argument(
         "--etymology-sources", type=parse_etymology_sources, default=list(DEFAULT_ETYMOLOGY_SOURCES),
         metavar="LIST",
-        help="where etymologies come from, tried in order until one has an entry (comma-separated): "
-             "rae (Spanish, rae-api.com), portail-lexical (French, portail-lexical.fr), "
-             "wiktionary (every language, kaikki.org), model (the language model, always last, "
-             "marked unverified). Default: rae,portail-lexical,wiktionary. 'none' for no etymologies.")
-    parser.add_argument("--deck", default=DEFAULT_DECK)
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Anki note type name")
-    parser.add_argument(
-        "--skip-language",
-        action="append",
-        dest="skip_languages",
-        help="source language to leave out of Anki (repeatable; default: the native "
-        "language). Pass --skip-language none to import every language.",
-    )
-    parser.add_argument("--since", type=parse_date, default=0, metavar="YYYY-MM-DD",
-                        help="only make notes for lookups from this date on")
-    parser.add_argument("--book", action="append", dest="books", default=None, metavar="TEXT",
-                        help="only make notes for books whose title contains TEXT (repeatable)")
-    parser.add_argument("--skip-book", action="append", dest="skip_books", default=None, metavar="TEXT",
-                        help="make no notes for books whose title contains TEXT (repeatable)")
-    parser.add_argument(
-        "--production-cards",
-        action="store_true",
-        help="also make a fill-in-the-gap card per note (adds a card type once, "
-        "which makes Anki ask for a one-way full sync)",
-    )
-    parser.add_argument(
-        "--stale-days",
-        type=float,
-        default=DEFAULT_STALE_DAYS,
-        help="warn when the KOReader plugin's heartbeat is older than this",
-    )
-    parser.add_argument(
-        "--bitext",
-        action="append",
-        type=Path,
-        default=None,
-        help="bilingual EPUB (bitextual footnote format) or folder of them, for "
-        "lookups exported without a published translation (repeatable)",
-    )
-    parser.add_argument(
-        "--front-hint",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="show the book title and chapter under the sentence on the front of cards",
-    )
-    parser.add_argument("--interval", type=float, default=30.0)
-    parser.add_argument("--once", action="store_true", help="import once and exit (for cron and similar)")
+        help="where etymologies come from, tried in order until one has an entry, comma-separated: "
+             "rae (Spanish words, rae-api.com), portail-lexical (French words, portail-lexical.fr), "
+             "wiktionary (every language, kaikki.org), model (the language model; always last, "
+             "marked unverified). 'none' for no etymologies. Default: rae,portail-lexical,wiktionary")
+    cards.add_argument("--bilingual-book", "--bitext", dest="bilingual_books", action="append", type=Path,
+                       default=None, metavar="PATH",
+                       help="a bilingual EPUB made by bitextual-epub, or a folder of them, to find the "
+                            "published translation for lookups exported without one (repeatable)")
+    cards.add_argument("--front-hint", action=argparse.BooleanOptionalAction, default=True,
+                       help="show the book and chapter under the sentence on the front (default: on)")
+    cards.add_argument("--fill-in-cards", "--production-cards", dest="fill_in_cards", action="store_true",
+                       help="also make a fill-in-the-word card for each note (adds a card type, "
+                            "which makes Anki ask for one full sync)")
 
-    config = load_config(known.config)
-    if "skip_language" in config:
-        config["skip_languages"] = config.pop("skip_language")
-    for single, many in (("book", "books"), ("skip_book", "skip_books")):
-        if single in config:
-            value = config.pop(single)
-            config[many] = value if isinstance(value, list) else [value]
-    if "etymology_sources" in config:
-        config["etymology_sources"] = parse_etymology_sources(config["etymology_sources"])
-    if isinstance(config.get("since"), str):
-        config["since"] = parse_date(config["since"])
-    elif hasattr(config.get("since"), "isoformat"):  # a TOML date
-        config["since"] = parse_date(config["since"].isoformat())
+    choose = parser.add_argument_group("which lookups become cards")
+    choose.add_argument("--since", type=parse_date, default=0, metavar="YYYY-MM-DD",
+                        help="only lookups from this date on")
+    choose.add_argument("--book", "--books", action="append", dest="books", default=None, metavar="TEXT",
+                        help="only books whose title contains TEXT (repeatable)")
+    choose.add_argument("--skip-book", action="append", dest="skip_books", default=None, metavar="TEXT",
+                        help="no books whose title contains TEXT (repeatable)")
+    choose.add_argument("--skip-language", action="append", dest="skip_languages", metavar="LANGUAGE",
+                        help="leave out lookups in this language (repeatable; default: the native "
+                             "language; 'none' keeps every language)")
+
+    run = parser.add_argument_group("running")
+    run.add_argument("--once", action="store_true", help="import once and exit (for cron, launchd, Task Scheduler)")
+    run.add_argument("--interval", type=float, default=30.0, metavar="SECONDS",
+                     help="without --once: how often to check the file for new lookups (default: %(default)s)")
+    run.add_argument("--warn-after-days", "--stale-days", dest="warn_after_days", type=float,
+                     default=DEFAULT_STALE_DAYS, metavar="DAYS",
+                     help="warn when the plugin has written no heartbeat for this long, a sign it "
+                          "stopped working (default: %(default)s)")
+
+    config = {RENAMED_SETTINGS.get(key, key): value for key, value in load_config(known.config).items()}
+    for key in ("books", "skip_books", "skip_languages", "bilingual_books"):
+        if key in config and not isinstance(config[key], list):
+            config[key] = [config[key]]
+    try:
+        if "etymology_sources" in config:
+            config["etymology_sources"] = parse_etymology_sources(config["etymology_sources"])
+        if isinstance(config.get("since"), str):
+            config["since"] = parse_date(config["since"])
+        elif hasattr(config.get("since"), "isoformat"):  # a TOML date
+            config["since"] = parse_date(config["since"].isoformat())
+    except argparse.ArgumentTypeError as exc:
+        parser.error(f"{known.config}: {exc}")
     valid = {action.dest for action in parser._actions}
     unknown = sorted(set(config) - valid)
     if unknown:
-        parser.error(f"unknown setting(s) in {known.config}: {', '.join(unknown)}")
+        parser.error(f"unknown setting(s) in {known.config}: {', '.join(k.replace('_', '-') for k in unknown)}")
     for key in ("input", "state", "env_file"):
         if key in config:
             config[key] = Path(config[key]).expanduser()
-    if "bitext" in config:
-        config["bitext"] = [Path(p).expanduser() for p in config["bitext"]]
+    if "bilingual_books" in config:
+        config["bilingual_books"] = [Path(p).expanduser() for p in config["bilingual_books"]]
     parser.set_defaults(**config)
 
     args = parser.parse_args(argv)
-    args.bitext = args.bitext or []
+    args.bilingual_books = args.bilingual_books or []
     if args.skip_languages is None:
         args.skip_languages = [args.native_language]
     args.skip_languages = [lang for lang in args.skip_languages if lang.casefold() != "none"]
@@ -2557,7 +2569,7 @@ def main(argv: list[str]) -> int:
     conn = ensure_state_db(args.state)
     anki = AnkiConnect(args.anki_url)
     client = None
-    if not args.no_enrich:
+    if not args.no_llm:
         api_key = load_api_key(args.env_file, args.llm_provider)
         if not api_key and args.llm_provider != "compatible":
             names = " or ".join(API_KEY_NAMES[args.llm_provider])
@@ -2575,13 +2587,13 @@ def main(argv: list[str]) -> int:
             model_etymology="model" in args.etymology_sources,
         )
     importer = Importer(
-        conn, anki, client, args.deck, args.model, args.skip_languages, args.production_cards,
-        BitextIndex(args.bitext) if args.bitext else None,
+        conn, anki, client, args.deck, args.note_type, args.skip_languages, args.fill_in_cards,
+        BitextIndex(args.bilingual_books) if args.bilingual_books else None,
         RowFilter(args.since, args.books, args.skip_books),
         workers=args.workers,
     )
     watchdog = Watchdog(
-        args.input.parent / HEARTBEAT_NAME, args.stale_days, args.state.parent / "status.json"
+        args.input.parent / HEARTBEAT_NAME, args.warn_after_days, args.state.parent / "status.json"
     )
 
     state = "starting"
@@ -2601,7 +2613,7 @@ def main(argv: list[str]) -> int:
             try:
                 rows = read_rows(args.input)
                 if not shape_ready:
-                    ensure_anki_shape(anki, args.deck, args.model, args.production_cards, args.front_hint)
+                    ensure_anki_shape(anki, args.deck, args.note_type, args.fill_in_cards, args.front_hint)
                     shape_ready = True
                 imported = importer.run(rows)
                 if imported:
@@ -2613,7 +2625,7 @@ def main(argv: list[str]) -> int:
             except AnkiEditorBusy:
                 new_state = "waiting: close Anki's Browse or Edit window so notes can be updated"
                 if state != new_state:
-                    notify("KOReader Anki import waiting", "Close Anki's Browse or Edit window.")
+                    notify("vocabanki: waiting for Anki", "Close Anki's Browse or Edit window so cards can be updated.")
             except Exception as exc:  # keep the service alive; report what broke
                 new_state = f"error: {type(exc).__name__}: {exc}"
         if new_state != state:

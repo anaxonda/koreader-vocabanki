@@ -214,11 +214,11 @@ end
 
 function Context.modeLabel(mode, _)
     if mode == Context.MODE_SURROUNDING then
-        return _("±1 sentence")
+        return _("sentence and neighbours")
     elseif mode == Context.MODE_PARAGRAPH then
-        return _("Paragraph")
+        return _("paragraph")
     end
-    return _("Containing sentence")
+    return _("sentence")
 end
 
 function Context.nextMode(mode)

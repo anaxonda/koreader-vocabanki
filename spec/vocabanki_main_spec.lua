@@ -48,7 +48,7 @@ describe("vocabanki plugin", function()
 
         plugin:writeHeartbeat()
         assert.truthy(io.open(tmp .. "/out/vocabanki_heartbeat.txt"))
-        assert.truthy(plugin:statusText():find("Recorded lookups: 1", 1, true))
+        assert.truthy(plugin:statusText():find("Words recorded: 1", 1, true))
         UIManager:unschedule(plugin.export_task)
     end)
 

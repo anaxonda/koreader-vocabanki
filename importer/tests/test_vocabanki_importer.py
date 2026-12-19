@@ -745,7 +745,7 @@ class ImporterFlowTests(unittest.TestCase):
 
     def test_production_cards_add_template_and_flag(self):
         IMPORTER.ensure_anki_shape(self.anki, "KOReader Vocab", "KOReader Vocab", production=True)
-        self.assertIn("Production", self.anki.models["KOReader Vocab"]["templates"])
+        self.assertIn("Fill in the word", self.anki.models["KOReader Vocab"]["templates"])
         rows = [make_row("a", "ronquido", "un suave ronquido", "100")]
         self.importer(FakeClient(), production=True).run(rows)
         note = next(iter(self.anki.notes.values()))
@@ -787,11 +787,26 @@ class ArgsTests(unittest.TestCase):
             self.assertEqual(parsed.llm_provider, "openrouter")
             self.assertEqual(parsed.llm_model, "z")
             self.assertEqual(parsed.input, Path.home() / "k.tsv")
-            self.assertEqual(parsed.bitext, [Path.home() / "books"])
+            self.assertEqual(parsed.bilingual_books, [Path.home() / "books"])
             self.assertEqual(parsed.skip_languages, ["English", "German"])
             config.write_text('no-such-option = 1\n')
             with self.assertRaises(SystemExit):
                 IMPORTER.parse_args(["--config", str(config)])
+
+    def test_old_option_names_still_work(self):
+        import tempfile
+        parsed = args("--model", "Mi tipo", "--no-enrich", "--production-cards", "--stale-days", "9",
+                      "--bitext", "/tmp/b.epub")
+        self.assertEqual((parsed.note_type, parsed.no_llm, parsed.fill_in_cards, parsed.warn_after_days),
+                         ("Mi tipo", True, True, 9.0))
+        self.assertEqual(parsed.bilingual_books, [Path("/tmp/b.epub")])
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "c.toml"
+            config.write_text('model = "Old"\nproduction-cards = true\nbitext = ["~/x.epub"]\nskip-language = "German"\n')
+            parsed = IMPORTER.parse_args(["--config", str(config)])
+            self.assertEqual((parsed.note_type, parsed.fill_in_cards, parsed.skip_languages),
+                             ("Old", True, ["German"]))
+            self.assertEqual(parsed.bilingual_books, [Path.home() / "x.epub"])
 
     def test_filter_options_and_config(self):
         import tempfile

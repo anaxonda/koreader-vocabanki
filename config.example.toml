@@ -11,16 +11,17 @@ llm-provider = "openrouter"
 llm-model = "openai/gpt-6-luna"
 # llm-base-url = "http://localhost:11434/v1"
 
-# API keys are read from the environment or from this file, as NAME=value
-# lines: OPENAI_API_KEY, OPENROUTER_API_KEY, or LLM_API_KEY for "compatible".
+# The API key, read from the environment or from this file as a NAME=value
+# line: OPENAI_API_KEY, OPENROUTER_API_KEY, or LLM_API_KEY for "compatible".
 env-file = "~/.config/vocabanki/env"
 
-# The language the cards are written in. Lookups in this language are
-# skipped unless skip-language says otherwise (use ["none"] to keep all).
+# The language explanations and translations are written in. Lookups in
+# this language are skipped unless skip-language says otherwise
+# (["none"] keeps every language).
 native-language = "English"
 # skip-language = ["English", "German"]
 
-# Only some lookups (all optional):
+# Which lookups become cards (all optional; by default, every lookup):
 # since = 2026-12-01
 # book = ["Quijote"]            # titles containing any of these
 # skip-book = ["Manual"]        # titles containing none of these
@@ -33,11 +34,16 @@ native-language = "English"
 # Leave one out to skip it (and send it nothing); [] for no etymologies.
 etymology-sources = ["rae", "portail-lexical", "wiktionary"]
 
-# Bilingual EPUBs (bitextual footnote format) for lookups exported without
-# their published translation. Files or folders.
-# bitext = ["~/Books/bilingual"]
+# Bilingual EPUBs made by bitextual-epub, files or folders. Only needed for
+# lookups exported without their published translation (the plugin normally
+# saves it); the importer then finds it in these books.
+# bilingual-books = ["~/Books/bilingual"]
 
-deck = "KOReader Vocab"
-model = "KOReader Vocab"
+# Show the book and chapter under the sentence on the front of cards.
 front-hint = true
-production-cards = false
+# Also make a fill-in-the-word card for each note.
+fill-in-cards = false
+
+# Where the cards go in Anki (both are created if missing).
+deck = "KOReader Vocab"
+note-type = "KOReader Vocab"
