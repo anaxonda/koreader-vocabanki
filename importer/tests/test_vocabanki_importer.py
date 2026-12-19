@@ -230,8 +230,74 @@ class DictionaryEvidenceTests(unittest.TestCase):
         self.assertEqual(IMPORTER.DictionaryEvidence._get_json("https://example.invalid/x"), {"ok": True})
         self.assertEqual(len(attempts), 3)
 
-    def test_unsupported_language_has_no_evidence(self):
-        self.assertEqual(self.dictionary.lookup("German", "Haus", "noun"), "")
+    def test_missing_word_and_unavailable_site(self):
+        codes = []
+
+        def fake_urlopen(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, codes[0], "x", {}, io.BytesIO(b""))
+
+        original_open, original_sleep = IMPORTER.urllib.request.urlopen, IMPORTER.time.sleep
+        IMPORTER.urllib.request.urlopen = fake_urlopen
+        IMPORTER.time.sleep = lambda seconds: None
+        self.addCleanup(setattr, IMPORTER.urllib.request, "urlopen", original_open)
+        self.addCleanup(setattr, IMPORTER.time, "sleep", original_sleep)
+        codes[:] = [404]
+        self.assertIsNone(IMPORTER.DictionaryEvidence._get_json("https://example.invalid/a"))
+        codes[:] = [429]
+        with self.assertRaises(IMPORTER.DictionaryUnavailable):
+            IMPORTER.DictionaryEvidence._get_json("https://example.invalid/b")
+
+    def test_requests_to_one_site_are_spaced_out(self):
+        slept = []
+        original_sleep = IMPORTER.time.sleep
+        IMPORTER.time.sleep = slept.append
+        self.addCleanup(setattr, IMPORTER.time, "sleep", original_sleep)
+        IMPORTER.DictionaryEvidence._next_at.clear()
+        for _ in range(3):
+            IMPORTER.DictionaryEvidence._pace("https://slow.example/x")
+        IMPORTER.DictionaryEvidence._pace("https://other.example/x")
+        self.assertEqual(len(slept), 2)  # the 2nd and 3rd request to slow.example wait
+        self.assertGreater(slept[1], slept[0])
+
+    def test_any_language_falls_back_to_wiktionary(self):
+        calls = []
+
+        def fake_kaikki(edition, language, lemma):
+            calls.append((edition, language, lemma))
+            return {"dictionary": ["From fern + Weh."], "dewiktionary": ["Zusammensetzung aus fern und Weh."]}[edition]
+
+        self.dictionary._kaikki = fake_kaikki
+        evidence = self.dictionary.lookup("German", "Fernweh", "noun")
+        self.assertIn("English Wiktionary:\nFrom fern + Weh.", evidence)
+        self.assertIn("Deutsch Wiktionary:\nZusammensetzung", evidence)
+        self.assertEqual([c[0] for c in calls], ["dictionary", "dewiktionary"])
+        self.assertEqual(self.dictionary.lookup("uncertain", "x", ""), "")
+
+    def test_spanish_site_over_quota_falls_back_to_wiktionary(self):
+        def over_quota(lemma):
+            raise IMPORTER.DictionaryUnavailable("rae-api.com: HTTP 429, quota")
+
+        self.dictionary._spanish = over_quota
+        self.dictionary._kaikki = lambda edition, language, lemma: (
+            ["Compuesto de mal y parir."] if edition == "eswiktionary" else [])
+        self.assertEqual(self.dictionary.lookup("Spanish", "malparir", "verb"),
+                         "Español Wiktionary:\nCompuesto de mal y parir.")
+
+    def test_every_source_unavailable_raises(self):
+        def down(*args):
+            raise IMPORTER.DictionaryUnavailable("down")
+
+        self.dictionary._spanish = down
+        self.dictionary._kaikki = down
+        with self.assertRaises(IMPORTER.DictionaryUnavailable):
+            self.dictionary.lookup("Spanish", "gozne", "noun")
+
+    def test_etymology_tree_is_stripped(self):
+        text = "Etymology tree\nLatin mora\nLatin dēmorārīder.\nSpanish demorar\nDerived from Latin dēmorārī."
+        self.assertEqual(IMPORTER.DictionaryEvidence._strip_etymology_tree(text, "Spanish", "demorar"),
+                         "Derived from Latin dēmorārī.")
+        self.assertEqual(IMPORTER.DictionaryEvidence._strip_etymology_tree("From azor + -ar.", "Spanish", "azorar"),
+                         "From azor + -ar.")
 
 
 
@@ -500,6 +566,28 @@ class ImporterFlowTests(unittest.TestCase):
         c, prompts = client("off", "entry text")
         self.assertEqual(c.enrich(row)["etymology"], "")
         self.assertEqual(prompts, ["card"])
+
+    def test_parallel_enrichment_imports_every_row_once(self):
+        import threading
+        seen_threads = set()
+
+        class ThreadedClient(FakeClient):
+            def enrich(self, row):
+                seen_threads.add(threading.get_ident())
+                if row["word"] == "palabra5":
+                    raise RuntimeError("model exploded")
+                return super().enrich(row)
+
+        client = ThreadedClient()
+        importer = self.importer(client)
+        importer.workers = 4
+        rows = [make_row(f"r{i}", f"palabra{i}", f"una palabra{i} aquí", str(100 + i)) for i in range(10)]
+        self.assertEqual(importer.run(rows), 9)
+        self.assertEqual(len(self.anki.notes), 9)
+        self.assertGreater(len(seen_threads), 1)
+        failed = self.conn.execute("SELECT occurrence_id FROM imported WHERE last_error IS NOT NULL").fetchall()
+        self.assertEqual(failed, [("r5",)])
+        self.assertEqual(importer.prefetched, {})
 
     def test_busy_anki_editor_does_not_count_against_the_row(self):
         importer = self.importer(FakeClient())

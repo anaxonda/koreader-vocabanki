@@ -130,12 +130,18 @@ the log.
   (e.g. `lang::italian`).
 - **`native-language`** (default English) is the language the cards are written in:
   meanings, translations and the machine translation of the paragraph.
-- **Etymologies** are written only from a real dictionary entry, never from the model's
-  memory alone, because models make up plausible word histories. So far the importer
-  knows dictionary sources for **Spanish** ([rae-api.com](https://rae-api.com)) and
-  **French** ([portail-lexical.fr](https://www.portail-lexical.fr)). Adding a source for
-  another language is a small, self-contained change in `DictionaryEvidence`, and
-  contributions are welcome.
+- **Etymologies** are written from a real dictionary entry, because models make up
+  plausible word histories. The importer looks the word up in:
+  1. the language's own dictionary site, where it knows one: **Spanish**
+     ([rae-api.com](https://rae-api.com), free tier: 100 words a day) and **French**
+     ([portail-lexical.fr](https://www.portail-lexical.fr));
+  2. **Wiktionary**, through [kaikki.org](https://kaikki.org)'s extracts: English
+     Wiktionary for every language, plus the Spanish, French, German, Portuguese,
+     Russian, Dutch, Japanese, Korean and Turkish Wiktionaries.
+
+  In a test on 25 Spanish words checked against the Real Academia Española's dictionary,
+  etymologies written from Wiktionary were never wrong and covered 23 words (the RAE
+  covered 19). Written by the model with no entry, 3 of 25 were confidently wrong.
 - **`etymology`** chooses what happens without a dictionary entry:
   - `"dictionary"` (default): no etymology line.
   - `"model"`: the model writes one from what it knows, and the card labels it

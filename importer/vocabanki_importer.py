@@ -21,8 +21,10 @@ import sqlite3
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 import time
+from concurrent.futures import ThreadPoolExecutor
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -37,13 +39,15 @@ DEFAULT_INPUT = Path.home() / "vocabanki/vocabulary_anki.tsv"
 DEFAULT_STATE = Path.home() / ".local/state/vocabanki/state.sqlite3"
 DEFAULT_ANKI_URL = "http://127.0.0.1:8765"
 DEFAULT_ENV_FILE = Path.home() / ".config/vocabanki/env"
+# Guards the state database while enrichment runs in worker threads.
+DB_LOCK = threading.RLock()
 DEFAULT_LLM_MODEL = "gpt-6-luna"
 DEFAULT_NATIVE_LANGUAGE = "English"
 DEFAULT_DECK = "KOReader Vocab"
 DEFAULT_MODEL = "KOReader Vocab"
 CHECKSUM_VERSION = "v10-front-hint"
 ENRICHMENT_VERSION = "v9-paragraph-translation"
-DEFAULT_LLM_MIN_INTERVAL = 1.0
+DEFAULT_LLM_MIN_INTERVAL = 0.2
 DEFAULT_LLM_MAX_RETRIES = 4
 RATE_LIMIT_BASE_DELAY = 15.0
 RATE_LIMIT_MAX_DELAY = 300.0
@@ -276,6 +280,10 @@ class LLMQuotaExhausted(LLMRateLimitError):
 LLM_QUOTA_PAUSE = 3600.0
 
 
+class DictionaryUnavailable(RuntimeError):
+    """A dictionary site kept failing; the row should be retried later."""
+
+
 class DictionaryEvidence:
     SPANISH_API = "https://rae-api.com/api/words/"
     FRENCH_API = "https://www.portail-lexical.fr/api/"
@@ -283,42 +291,81 @@ class DictionaryEvidence:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
 
-    RETRY_DELAYS = (2.0, 5.0, 15.0)
+    RETRY_DELAYS = (2.0, 5.0, 15.0, 30.0, 60.0)
+    # Requests to one site are spaced out, also across worker threads: these
+    # are free community services that rate-limit.
+    MIN_INTERVAL = 1.0
+    HOST_INTERVALS = {"kaikki.org": 0.3}
+    # A site that answers 429 with a long Retry-After (a daily quota) is
+    # skipped until then instead of being retried.
+    LONG_RETRY_AFTER = 120.0
+    _pace_lock = threading.Lock()
+    _next_at: dict[str, float] = {}
+    _blocked_until: dict[str, float] = {}
+
+    @classmethod
+    def _pace(cls, url: str) -> None:
+        host = urllib.parse.urlsplit(url).netloc
+        with cls._pace_lock:
+            if cls._blocked_until.get(host, 0.0) > time.time():
+                raise DictionaryUnavailable(f"{host}: over its request quota for now")
+            start = max(time.monotonic(), cls._next_at.get(host, 0.0))
+            cls._next_at[host] = start + cls.HOST_INTERVALS.get(host, cls.MIN_INTERVAL)
+        delay = start - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
 
     @classmethod
     def _get_json(cls, url: str):
         """GET a JSON document, waiting and retrying when the dictionary site
-        rate-limits (429) or is briefly unavailable (503)."""
+        rate-limits (429) or is briefly unavailable (503). A word the site
+        does not have (404) gives None; a site that stays unavailable raises
+        DictionaryUnavailable, so the row is retried later instead of losing
+        its etymology."""
         request = urllib.request.Request(
             url,
-            headers={"Accept": "application/json", "User-Agent": "KOReaderAnki/1.0"},
+            headers={"Accept": "application/json", "User-Agent": "vocabanki-importer/0.1"},
         )
         for delay in cls.RETRY_DELAYS + (None,):
+            cls._pace(url)
             try:
-                with urllib.request.urlopen(request, timeout=10) as response:
+                with urllib.request.urlopen(request, timeout=15) as response:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
-                if exc.code not in (429, 503) or delay is None:
+                if exc.code == 404:
+                    return None
+                if exc.code not in (429, 500, 502, 503, 504):
                     raise
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                if exc.code == 429 and retry_after and retry_after.isdigit() \
+                        and float(retry_after) > cls.LONG_RETRY_AFTER:
+                    host = urllib.parse.urlsplit(url).netloc
+                    cls._blocked_until[host] = time.time() + float(retry_after)
+                    log(f"{host} is over its request quota; not using it for {int(retry_after) // 60} minutes")
+                    raise DictionaryUnavailable(f"{host}: HTTP 429, quota") from exc
+                if delay is None:
+                    raise DictionaryUnavailable(f"{urllib.parse.urlsplit(url).netloc}: HTTP {exc.code}") from exc
+                time.sleep(delay)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if delay is None:
+                    raise DictionaryUnavailable(f"{urllib.parse.urlsplit(url).netloc}: {exc}") from exc
                 time.sleep(delay)
 
     def _cached(self, cache_key: str, loader) -> str:
-        row = self.conn.execute(
-            "SELECT evidence FROM dictionary_cache WHERE cache_key = ?", (cache_key,)
-        ).fetchone()
+        with DB_LOCK:
+            row = self.conn.execute(
+                "SELECT evidence FROM dictionary_cache WHERE cache_key = ?", (cache_key,)
+            ).fetchone()
         if row:
             return row[0]
         evidence = loader()
         if evidence:
-            self.conn.execute(
-                """
-                INSERT OR REPLACE INTO dictionary_cache
-                    (cache_key, evidence, fetched_at)
-                VALUES (?, ?, ?)
-                """,
-                (cache_key, evidence, int(time.time())),
-            )
-            self.conn.commit()
+            with DB_LOCK:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO dictionary_cache (cache_key, evidence, fetched_at) VALUES (?, ?, ?)",
+                    (cache_key, evidence, int(time.time())),
+                )
+                self.conn.commit()
         return evidence
 
     @staticmethod
@@ -355,14 +402,14 @@ class DictionaryEvidence:
 
     def _spanish(self, lemma: str) -> str:
         quoted = urllib.parse.quote(lemma, safe="")
-        payload = self._get_json(self.SPANISH_API + quoted)
+        payload = self._get_json(self.SPANISH_API + quoted) or {}
         evidence, parents = self._spanish_evidence(payload)
         for parent in dict.fromkeys(parents):
             try:
                 parent_payload = self._get_json(
                     self.SPANISH_API + urllib.parse.quote(parent, safe="")
-                )
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                ) or {}
+            except (urllib.error.URLError, DictionaryUnavailable, json.JSONDecodeError):
                 continue
             parent_evidence, _ = self._spanish_evidence(parent_payload)
             if parent_evidence:
@@ -376,7 +423,7 @@ class DictionaryEvidence:
 
     def _french(self, lemma: str, part_of_speech: str) -> str:
         query = urllib.parse.quote(lemma, safe="")
-        matches = self._get_json(self.FRENCH_API + "search/" + query)
+        matches = self._get_json(self.FRENCH_API + "search/" + query) or []
         pos_map = {
             "noun": "nom",
             "verb": "verbe",
@@ -392,24 +439,116 @@ class DictionaryEvidence:
             return ""
         form = urllib.parse.quote(match["form"], safe="")
         pos = urllib.parse.quote(match["pos"], safe="")
-        payload = self._get_json(self.FRENCH_API + f"word/{form}/{pos}")
+        payload = self._get_json(self.FRENCH_API + f"word/{form}/{pos}") or {}
         for item in payload.get("content") or []:
             if item.get("id") == "etymology":
                 fragments = item.get("content") or []
                 return self._plain_html(" ".join(fragments))
         return ""
 
+    KAIKKI = "https://kaikki.org/"
+    # Wiktionaries in other languages that kaikki.org extracts, with the name
+    # each uses for its own language. English Wiktionary covers every language.
+    NATIVE_WIKTIONARIES = {
+        "spanish": ("eswiktionary", "Español"),
+        "french": ("frwiktionary", "Français"),
+        "german": ("dewiktionary", "Deutsch"),
+        "portuguese": ("ptwiktionary", "Português"),
+        "russian": ("ruwiktionary", "Русский"),
+        "dutch": ("nlwiktionary", "Nederlands"),
+        "japanese": ("jawiktionary", "日本語"),
+        "korean": ("kowiktionary", "한국어"),
+        "turkish": ("trwiktionary", "Türkçe"),
+    }
+
+    @staticmethod
+    def _strip_etymology_tree(text: str, language: str, lemma: str) -> str:
+        """kaikki.org puts English Wiktionary's "Etymology tree" (one ancestor
+        per line, ending with the word itself) before the prose: keep the prose."""
+        if not text.startswith("Etymology tree"):
+            return text.strip()
+        lines = text.splitlines()
+        own = f"{language} {lemma}".casefold()
+        for index in range(len(lines) - 1, -1, -1):
+            if lines[index].strip().casefold() == own:
+                return "\n".join(lines[index + 1:]).strip()
+        prose = [line for line in lines if len(line.split()) >= 6]
+        return "\n".join(prose).strip()
+
+    def _kaikki(self, edition: str, language: str, lemma: str) -> list[str]:
+        q = urllib.parse.quote
+        url = f"{self.KAIKKI}{edition}/{q(language)}/meaning/{q(lemma[0])}/{q(lemma[:2])}/{q(lemma)}.jsonl"
+        request = urllib.request.Request(url, headers={"User-Agent": "vocabanki-importer/0.1"})
+        for delay in self.RETRY_DELAYS[:2] + (None,):
+            self._pace(url)
+            try:
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    body = response.read().decode("utf-8")
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return []
+                if exc.code not in (429, 500, 502, 503, 504) or delay is None:
+                    raise DictionaryUnavailable(f"kaikki.org: HTTP {exc.code}") from exc
+                time.sleep(delay)
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if delay is None:
+                    raise DictionaryUnavailable(f"kaikki.org: {exc}") from exc
+                time.sleep(delay)
+        texts: list[str] = []
+        for line in body.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            found = entry.get("etymology_texts") or [entry.get("etymology_text") or ""]
+            for text in found:
+                text = self._strip_etymology_tree(text, language, lemma)
+                if text and text not in texts:
+                    texts.append(text)
+        return texts[:3]
+
+    def _wiktionary(self, language: str, lemma: str) -> str:
+        """Etymologies from English Wiktionary and, where kaikki.org has it,
+        the Wiktionary in the word's own language."""
+        parts = []
+        english = self._kaikki("dictionary", language.title(), lemma)
+        if english:
+            parts.append("English Wiktionary:\n" + "\n".join(english))
+        native = self.NATIVE_WIKTIONARIES.get(language)
+        if native:
+            texts = self._kaikki(native[0], native[1], lemma)
+            if texts:
+                parts.append(f"{native[1]} Wiktionary:\n" + "\n".join(texts))
+        return "\n\n".join(parts)[:3000]
+
     def lookup(self, language: str, lemma: str, part_of_speech: str) -> str:
+        """Dictionary evidence for a lemma: the language's own dictionary site
+        first, then Wiktionary. A site that is unavailable (or over its quota)
+        is skipped; only when every source is unavailable does this raise
+        DictionaryUnavailable, so the row is retried later."""
         language = language.strip().lower()
         lemma = lemma.strip()
-        if not lemma:
+        if not lemma or language in ("", "uncertain"):
             return ""
+        sources = []
         if language == "spanish":
-            key = f"spanish:{lemma.casefold()}"
-            return self._cached(key, lambda: self._spanish(lemma))
+            sources.append((f"spanish:{lemma.casefold()}", lambda: self._spanish(lemma)))
         if language == "french":
-            key = f"french:{lemma.casefold()}:{part_of_speech.casefold()}"
-            return self._cached(key, lambda: self._french(lemma, part_of_speech))
+            sources.append((f"french:{lemma.casefold()}:{part_of_speech.casefold()}",
+                            lambda: self._french(lemma, part_of_speech)))
+        sources.append((f"wiktionary:{language}:{lemma}", lambda: self._wiktionary(language, lemma)))
+        unavailable = []
+        for key, loader in sources:
+            try:
+                evidence = self._cached(key, loader)
+            except DictionaryUnavailable as exc:
+                unavailable.append(str(exc))
+                continue
+            if evidence:
+                return evidence
+        if len(unavailable) == len(sources):
+            raise DictionaryUnavailable("; ".join(unavailable))
         return ""
 
 
@@ -449,6 +588,7 @@ class OpenAIClient:
         self.max_retries = max(0, max_retries)
         self.next_request_at = 0.0
         self.spent = 0.0  # USD, when the provider reports cost (OpenRouter)
+        self.pace_lock = threading.Lock()
 
     @property
     def cache_model(self) -> str:
@@ -459,10 +599,12 @@ class OpenAIClient:
         return f"{self.model}|{self.native_language}"
 
     def _pace_request(self) -> None:
-        delay = self.next_request_at - time.monotonic()
+        with self.pace_lock:  # shared by the worker threads
+            start = max(time.monotonic(), self.next_request_at)
+            self.next_request_at = start + self.min_interval
+        delay = start - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        self.next_request_at = time.monotonic() + self.min_interval
 
     @staticmethod
     def _retry_after_seconds(exc: urllib.error.HTTPError) -> float | None:
@@ -590,7 +732,8 @@ class OpenAIClient:
         if usage:
             cost = ""
             if isinstance(usage.get("cost"), (int, float)):
-                self.spent += usage["cost"]
+                with self.pace_lock:
+                    self.spent += usage["cost"]
                 cost = f", ${usage['cost']:.5f} (session ${self.spent:.4f})"
             log(
                 f"{self.provider} {purpose} usage for {occurrence_id}: "
@@ -614,8 +757,9 @@ class OpenAIClient:
         conn = getattr(self.dictionary, "conn", None)
         key = _etymology_cache_key(self.cache_model, enrichment, evidence, lemma)
         if conn is not None:
-            conn.execute("CREATE TABLE IF NOT EXISTS etymology_cache (cache_key TEXT PRIMARY KEY, etymology TEXT)")
-            hit = conn.execute("SELECT etymology FROM etymology_cache WHERE cache_key = ?", (key,)).fetchone()
+            with DB_LOCK:
+                conn.execute("CREATE TABLE IF NOT EXISTS etymology_cache (cache_key TEXT PRIMARY KEY, etymology TEXT)")
+                hit = conn.execute("SELECT etymology FROM etymology_cache WHERE cache_key = ?", (key,)).fetchone()
             if hit:
                 return hit[0]
         answer = self._request_json(
@@ -624,8 +768,9 @@ class OpenAIClient:
         )
         etymology = strip_source_links(str(answer.get("etymology", "")).strip())
         if conn is not None and etymology:
-            conn.execute("INSERT OR REPLACE INTO etymology_cache VALUES (?, ?)", (key, etymology))
-            conn.commit()
+            with DB_LOCK:
+                conn.execute("INSERT OR REPLACE INTO etymology_cache VALUES (?, ?)", (key, etymology))
+                conn.commit()
         return etymology
 
     def enrich(self, row: dict[str, str]) -> dict[str, str]:
@@ -643,8 +788,8 @@ class OpenAIClient:
                 evidence = self.dictionary.lookup(
                     enrichment["source_language"], lemma, str(raw.get("dictionary_pos", ""))
                 )
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                log(f"dictionary lookup unavailable for {occurrence_id}: {exc}")
+            except (urllib.error.URLError, json.JSONDecodeError) as exc:
+                log(f"dictionary lookup failed for {occurrence_id}: {exc}")
         if evidence:
             enrichment["etymology"] = self._etymology(row, enrichment, evidence, occurrence_id, lemma)
             return enforce_evidence_policy(enrichment, True)
@@ -964,7 +1109,9 @@ class BitextIndex:
 def ensure_state_db(path: Path) -> sqlite3.Connection:
     if str(path) != ":memory:":
         path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    # Enrichment runs in worker threads, which share this connection for the
+    # dictionary and etymology caches under DB_LOCK.
+    conn = sqlite3.connect(path, check_same_thread=False)
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS imported (
@@ -1279,6 +1426,7 @@ def get_enrichment(
     client: OpenAIClient,
     row: dict[str, str],
     digest: str,
+    prefetched: dict | None = None,
 ) -> dict[str, str]:
     occurrence_id = row["occurrence_id"]
     cached = conn.execute(
@@ -1297,7 +1445,12 @@ def get_enrichment(
         return normalize_enrichment(json.loads(cached[0]))
 
     try:
-        payload = client.enrich(row)
+        if prefetched is not None and occurrence_id in prefetched:
+            payload = prefetched.pop(occurrence_id)
+            if isinstance(payload, BaseException):
+                raise payload
+        else:
+            payload = client.enrich(row)
     except Exception as exc:
         conn.execute(
             """
@@ -1815,7 +1968,10 @@ class Importer:
         production: bool = False,
         bitext: BitextIndex | None = None,
         row_filter: RowFilter | None = None,
+        workers: int = 1,
     ) -> None:
+        self.workers = max(1, workers)
+        self.prefetched: dict = {}
         self.row_filter = row_filter or RowFilter()
         self.conn = conn
         self.anki = anki
@@ -1833,8 +1989,9 @@ class Importer:
     def model_name(self) -> str:
         return self.client.cache_model if self.client else ""
 
-    def import_row(self, row: dict[str, str]) -> bool:
-        occurrence_id = row["occurrence_id"]
+    def _pending(self, row: dict[str, str]):
+        """(digest, checksum, existing state, was_removed) when the row needs
+        work, or None when it is up to date or waiting for a retry."""
         digest = row_checksum(row)
         checksum = import_checksum(digest, self.model_name, self.client is not None)
         existing = self.conn.execute(
@@ -1842,21 +1999,64 @@ class Importer:
             SELECT row_checksum, note_id, status, last_error, next_retry_at
             FROM imported WHERE occurrence_id = ?
             """,
-            (occurrence_id,),
+            (row["occurrence_id"],),
         ).fetchone()
         was_removed = False
         if existing:
             old_checksum, _, status, last_error, next_retry_at = existing
             if status == "deleted_in_anki":
-                return False
+                return None
             was_removed = status == "removed"
             if last_error is not None and next_retry_at > time.time():
-                return False
+                return None
             if last_error is None and old_checksum == checksum and not was_removed:
-                return False
+                return None
+        return digest, checksum, existing, was_removed
+
+    def _has_cached_enrichment(self, row: dict[str, str], digest: str) -> bool:
+        return self.conn.execute(
+            """
+            SELECT 1 FROM enrichment
+            WHERE row_checksum = ? AND enrichment_version = ? AND llm_model = ? AND last_error IS NULL
+            LIMIT 1
+            """,
+            (digest, ENRICHMENT_VERSION, self.client.cache_model),
+        ).fetchone() is not None
+
+    def prefetch(self, rows: list[dict[str, str]]) -> None:
+        """Enrich the rows that need it in parallel (the slow part: language
+        model and dictionary requests). Anki and the state database are then
+        updated one row at a time as before."""
+        self.prefetched = {}
+        if not self.client or self.workers <= 1:
+            return
+        todo = []
+        for row in rows:
+            pending = self._pending(row)
+            if pending and not self._has_cached_enrichment(row, pending[0]):
+                todo.append(row)
+        if len(todo) < 2:
+            return
+
+        def work(row):
+            try:
+                return row["occurrence_id"], self.client.enrich(row)
+            except Exception as exc:  # handed to get_enrichment, which records it
+                return row["occurrence_id"], exc
+
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            for occurrence_id, result in pool.map(work, todo):
+                self.prefetched[occurrence_id] = result
+
+    def import_row(self, row: dict[str, str]) -> bool:
+        occurrence_id = row["occurrence_id"]
+        pending = self._pending(row)
+        if pending is None:
+            return False
+        digest, checksum, existing, was_removed = pending
 
         enrichment = (
-            get_enrichment(self.conn, self.client, row, digest)
+            get_enrichment(self.conn, self.client, row, digest, self.prefetched)
             if self.client
             else normalize_enrichment({})
         )
@@ -2012,24 +2212,34 @@ class Importer:
         wanted = [row for row in rows if self.row_filter.wants(row)]
         ordered = sorted(wanted, key=lambda r: (r.get("created_at") or "0").zfill(12))
         imported = 0
-        for row in ordered:
-            try:
-                if self.import_row(row):
-                    imported += 1
-            except (AnkiUnavailable, AnkiEditorBusy):
-                raise
-            except LLMQuotaExhausted as exc:
-                # Not the row's fault: leave it untouched so it runs first later.
-                self.llm_paused_until = time.time() + LLM_QUOTA_PAUSE
-                notify("KOReader Anki import paused", f"{exc}. Retrying in an hour.")
+        stop = False
+        batch_size = self.workers * 4
+        for start in range(0, len(ordered), batch_size):
+            batch = ordered[start:start + batch_size]
+            self.prefetch(batch)
+            for row in batch:
+                try:
+                    if self.import_row(row):
+                        imported += 1
+                except (AnkiUnavailable, AnkiEditorBusy):
+                    raise
+                except LLMQuotaExhausted as exc:
+                    # Not the row's fault: leave it untouched so it runs first later.
+                    self.llm_paused_until = time.time() + LLM_QUOTA_PAUSE
+                    notify("KOReader Anki import paused", f"{exc}. Retrying in an hour.")
+                    stop = True
+                    break
+                except LLMRateLimitError as exc:
+                    record_import_error(self.conn, row, exc)
+                    log(f"LLM queue paused at row {row['occurrence_id']}: {exc}")
+                    stop = True
+                    break
+                except Exception as exc:
+                    attempts = record_import_error(self.conn, row, exc)
+                    log(f"row {row['occurrence_id']} ({row.get('word', '')}) failed, attempt {attempts}: {exc}")
+            if stop:
                 break
-            except LLMRateLimitError as exc:
-                record_import_error(self.conn, row, exc)
-                log(f"LLM queue paused at row {row['occurrence_id']}: {exc}")
-                break
-            except Exception as exc:
-                attempts = record_import_error(self.conn, row, exc)
-                log(f"row {row['occurrence_id']} ({row.get('word', '')}) failed, attempt {attempts}: {exc}")
+        self.prefetched = {}
         imported += self.retire_removed()
         self.refresh_lookup_counts()
         return imported
@@ -2225,6 +2435,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="make notes without the language model (no explanations)")
     parser.add_argument("--native-language", default=DEFAULT_NATIVE_LANGUAGE,
                         help="the language cards are written in (default: %(default)s)")
+    parser.add_argument("--workers", type=int, default=6,
+                        help="language model requests to run at once (default 6; 1 = one at a time)")
     parser.add_argument("--etymology", choices=["dictionary", "model", "off"], default="dictionary",
                         help="dictionary: only from a dictionary entry (default); model: also let the "
                              "model write one, marked unverified, when no entry is found; off: none")
@@ -2336,6 +2548,7 @@ def main(argv: list[str]) -> int:
         conn, anki, client, args.deck, args.model, args.skip_languages, args.production_cards,
         BitextIndex(args.bitext) if args.bitext else None,
         RowFilter(args.since, args.books, args.skip_books),
+        workers=args.workers,
     )
     watchdog = Watchdog(
         args.input.parent / HEARTBEAT_NAME, args.stale_days, args.state.parent / "status.json"
