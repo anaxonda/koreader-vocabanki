@@ -539,8 +539,8 @@ class ImporterFlowTests(unittest.TestCase):
                 return self.evidence
 
         def client(mode, evidence):
-            c = IMPORTER.OpenAIClient("key", "gpt-6-luna", Dictionary(evidence), min_interval=0,
-                                      provider="openrouter", etymology=mode)
+            c = IMPORTER.OpenAIClient("key", "gpt-6-luna", None if mode == "off" else Dictionary(evidence),
+                                      min_interval=0, provider="openrouter", model_etymology=mode == "model")
             prompts = []
 
             def fake(prompt, fields, occurrence_id, kind):
@@ -566,6 +566,12 @@ class ImporterFlowTests(unittest.TestCase):
         c, prompts = client("off", "entry text")
         self.assertEqual(c.enrich(row)["etymology"], "")
         self.assertEqual(prompts, ["card"])
+
+    def test_etymology_sources_choose_and_order_lookups(self):
+        dictionary = IMPORTER.DictionaryEvidence(self.conn, ["wiktionary"])
+        dictionary._spanish = lambda lemma: self.fail("rae was left out")
+        dictionary._kaikki = lambda edition, language, lemma: ["De mal y parir."] if edition == "eswiktionary" else []
+        self.assertEqual(dictionary.lookup("Spanish", "malparir", "verb"), "Español Wiktionary:\nDe mal y parir.")
 
     def test_parallel_enrichment_imports_every_row_once(self):
         import threading
@@ -802,12 +808,17 @@ class ArgsTests(unittest.TestCase):
 
     def test_etymology_option(self):
         import tempfile
-        self.assertEqual(args().etymology, "dictionary")
-        self.assertEqual(args("--etymology", "model").etymology, "model")
+        self.assertEqual(args().etymology_sources, ["rae", "portail-lexical", "wiktionary"])
+        self.assertEqual(args("--etymology-sources", "wiktionary,model").etymology_sources, ["wiktionary", "model"])
+        self.assertEqual(args("--etymology-sources", "none").etymology_sources, [])
+        with self.assertRaises(SystemExit):
+            args("--etymology-sources", "wiktionary,guess")
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "c.toml"
-            config.write_text('etymology = "guess"\n')
-            with self.assertRaises(SystemExit):
+            config.write_text('etymology-sources = ["Wiktionary", "model"]\n')
+            self.assertEqual(IMPORTER.parse_args(["--config", str(config)]).etymology_sources, ["wiktionary", "model"])
+            config.write_text('etymology-sources = ["guess"]\n')
+            with self.assertRaises((SystemExit, IMPORTER.argparse.ArgumentTypeError)):
                 IMPORTER.parse_args(["--config", str(config)])
 
     def test_compatible_provider_needs_a_base_url(self):

@@ -288,8 +288,11 @@ class DictionaryEvidence:
     SPANISH_API = "https://rae-api.com/api/words/"
     FRENCH_API = "https://www.portail-lexical.fr/api/"
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    SOURCES = ("rae", "portail-lexical", "wiktionary")
+
+    def __init__(self, conn: sqlite3.Connection, sources=SOURCES) -> None:
         self.conn = conn
+        self.sources = list(sources)
 
     RETRY_DELAYS = (2.0, 5.0, 15.0, 30.0, 60.0)
     # Requests to one site are spaced out, also across worker threads: these
@@ -532,12 +535,16 @@ class DictionaryEvidence:
         if not lemma or language in ("", "uncertain"):
             return ""
         sources = []
-        if language == "spanish":
-            sources.append((f"spanish:{lemma.casefold()}", lambda: self._spanish(lemma)))
-        if language == "french":
-            sources.append((f"french:{lemma.casefold()}:{part_of_speech.casefold()}",
-                            lambda: self._french(lemma, part_of_speech)))
-        sources.append((f"wiktionary:{language}:{lemma}", lambda: self._wiktionary(language, lemma)))
+        for name in self.sources:  # in the configured order
+            if name == "rae" and language == "spanish":
+                sources.append((f"spanish:{lemma.casefold()}", lambda: self._spanish(lemma)))
+            elif name == "portail-lexical" and language == "french":
+                sources.append((f"french:{lemma.casefold()}:{part_of_speech.casefold()}",
+                                lambda: self._french(lemma, part_of_speech)))
+            elif name == "wiktionary":
+                sources.append((f"wiktionary:{language}:{lemma}", lambda: self._wiktionary(language, lemma)))
+        if not sources:
+            return ""
         unavailable = []
         for key, loader in sources:
             try:
@@ -573,9 +580,9 @@ class OpenAIClient:
         provider: str = "openai",
         native_language: str = DEFAULT_NATIVE_LANGUAGE,
         base_url: str = "",
-        etymology: str = "dictionary",
+        model_etymology: bool = False,
     ) -> None:
-        self.etymology_mode = etymology
+        self.model_etymology = model_etymology
         self.api_key = api_key
         self.provider = provider
         self.native_language = native_language
@@ -781,8 +788,6 @@ class OpenAIClient:
         enrichment = normalize_enrichment(raw)
         lemma = str(raw.get("dictionary_lemma", ""))
         evidence = ""
-        if self.etymology_mode == "off":
-            return enforce_evidence_policy(enrichment, False)
         if self.dictionary is not None:
             try:
                 evidence = self.dictionary.lookup(
@@ -793,7 +798,7 @@ class OpenAIClient:
         if evidence:
             enrichment["etymology"] = self._etymology(row, enrichment, evidence, occurrence_id, lemma)
             return enforce_evidence_policy(enrichment, True)
-        if self.etymology_mode == "model" and enrichment.get("source_language", "uncertain") != "uncertain":
+        if self.model_etymology and enrichment.get("source_language", "uncertain") != "uncertain":
             # No dictionary entry: the model writes it from what it knows,
             # and the card marks it unverified.
             enrichment["etymology"] = self._etymology(row, enrichment, "", occurrence_id, lemma)
@@ -1945,6 +1950,27 @@ class RowFilter:
         return not any(b in title for b in self.skip_books)
 
 
+# rae: Real Academia Española (rae-api.com), Spanish words only.
+# portail-lexical: CNRTL's portail-lexical.fr, French words only.
+# wiktionary: Wiktionary via kaikki.org, every language.
+# model: the language model, always last, marked unverified.
+ETYMOLOGY_SOURCES = ("rae", "portail-lexical", "wiktionary", "model")
+DEFAULT_ETYMOLOGY_SOURCES = ("rae", "portail-lexical", "wiktionary")
+
+
+def parse_etymology_sources(value) -> list[str]:
+    """A comma-separated string (command line) or a list (config file)."""
+    items = value if isinstance(value, list) else str(value).split(",")
+    items = [str(item).strip().lower() for item in items if str(item).strip()]
+    if items == ["none"]:
+        return []
+    unknown = [item for item in items if item not in ETYMOLOGY_SOURCES]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown etymology source(s) {', '.join(unknown)}; use {', '.join(ETYMOLOGY_SOURCES)} or none")
+    return list(dict.fromkeys(items))
+
+
 def parse_date(value: str) -> int:
     """A YYYY-MM-DD date (local midnight) as a timestamp."""
     try:
@@ -2437,12 +2463,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="the language cards are written in (default: %(default)s)")
     parser.add_argument("--workers", type=int, default=6,
                         help="language model requests to run at once (default 6; 1 = one at a time)")
-    parser.add_argument("--etymology", choices=["dictionary", "model", "off"], default="dictionary",
-                        help="dictionary: only from a dictionary entry (default); model: also let the "
-                             "model write one, marked unverified, when no entry is found; off: none")
-    parser.add_argument("--dictionary", action=argparse.BooleanOptionalAction, default=True,
-                        help="look up etymologies in online dictionaries (Spanish: rae-api.com, "
-                        "French: portail-lexical.fr); --no-dictionary turns this off")
+    parser.add_argument(
+        "--etymology-sources", type=parse_etymology_sources, default=list(DEFAULT_ETYMOLOGY_SOURCES),
+        metavar="LIST",
+        help="where etymologies come from, tried in order until one has an entry (comma-separated): "
+             "rae (Spanish, rae-api.com), portail-lexical (French, portail-lexical.fr), "
+             "wiktionary (every language, kaikki.org), model (the language model, always last, "
+             "marked unverified). Default: rae,portail-lexical,wiktionary. 'none' for no etymologies.")
     parser.add_argument("--deck", default=DEFAULT_DECK)
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Anki note type name")
     parser.add_argument(
@@ -2494,6 +2521,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if single in config:
             value = config.pop(single)
             config[many] = value if isinstance(value, list) else [value]
+    if "etymology_sources" in config:
+        config["etymology_sources"] = parse_etymology_sources(config["etymology_sources"])
     if isinstance(config.get("since"), str):
         config["since"] = parse_date(config["since"])
     elif hasattr(config.get("since"), "isoformat"):  # a TOML date
@@ -2536,13 +2565,14 @@ def main(argv: list[str]) -> int:
         client = OpenAIClient(
             api_key or "",
             args.llm_model,
-            DictionaryEvidence(conn) if args.dictionary else None,
+            (DictionaryEvidence(conn, [s for s in args.etymology_sources if s != "model"])
+             if set(args.etymology_sources) - {"model"} else None),
             min_interval=args.llm_min_interval,
             max_retries=args.llm_max_retries,
             provider=args.llm_provider,
             native_language=args.native_language,
             base_url=args.llm_base_url,
-            etymology=args.etymology,
+            model_etymology="model" in args.etymology_sources,
         )
     importer = Importer(
         conn, anki, client, args.deck, args.model, args.skip_languages, args.production_cards,

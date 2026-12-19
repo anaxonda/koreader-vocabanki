@@ -25,14 +25,13 @@ native-language = "English"
 # book = ["Quijote"]            # titles containing any of these
 # skip-book = ["Manual"]        # titles containing none of these
 
-# Etymologies from online dictionaries (Spanish: rae-api.com, French:
-# portail-lexical.fr; every language: Wiktionary via kaikki.org).
-# Set to false to send nothing there.
-dictionary = true
-# Without a dictionary entry (other languages, or a word it lacks):
-# "dictionary" leaves the etymology out, "model" lets the model write one,
-# labelled "unverified" on the card, "off" turns etymologies off.
-etymology = "dictionary"
+# Where etymologies come from, tried in order until one has an entry:
+#   rae              Real Academia Española (rae-api.com), Spanish words only
+#   portail-lexical  portail-lexical.fr, French words only
+#   wiktionary       Wiktionary via kaikki.org, every language
+#   model            the language model; always last, marked "unverified"
+# Leave one out to skip it (and send it nothing); [] for no etymologies.
+etymology-sources = ["rae", "portail-lexical", "wiktionary"]
 
 # Bilingual EPUBs (bitextual footnote format) for lookups exported without
 # their published translation. Files or folders.

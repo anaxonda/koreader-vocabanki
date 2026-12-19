@@ -130,25 +130,27 @@ the log.
   (e.g. `lang::italian`).
 - **`native-language`** (default English) is the language the cards are written in:
   meanings, translations and the machine translation of the paragraph.
-- **Etymologies** are written from a real dictionary entry, because models make up
-  plausible word histories. The importer looks the word up in:
-  1. the language's own dictionary site, where it knows one: **Spanish**
-     ([rae-api.com](https://rae-api.com), free tier: 100 words a day) and **French**
-     ([portail-lexical.fr](https://www.portail-lexical.fr));
-  2. **Wiktionary**, through [kaikki.org](https://kaikki.org)'s extracts: English
-     Wiktionary for every language, plus the Spanish, French, German, Portuguese,
-     Russian, Dutch, Japanese, Korean and Turkish Wiktionaries.
+- **Etymologies** come from the sources in `etymology-sources`, tried in order until
+  one has an entry for the word:
 
-  In a test on 25 Spanish words checked against the Real Academia Española's dictionary,
-  etymologies written from Wiktionary were never wrong and covered 23 words (the RAE
-  covered 19). Written by the model with no entry, 3 of 25 were confidently wrong.
-- **`etymology`** chooses what happens without a dictionary entry:
-  - `"dictionary"` (default): no etymology line.
-  - `"model"`: the model writes one from what it knows, and the card labels it
-    *Etymology · unverified*. Models are good at well-known compounds and loanwords
-    ("Fernweh": "fern" + "Weh", modelled on "Heimweh") and unreliable on obscure words,
-    so treat these as a hint. A dictionary entry is always used when there is one.
-  - `"off"`: no etymologies at all, and no dictionary lookups.
+  ```toml
+  etymology-sources = ["rae", "portail-lexical", "wiktionary"]   # the default
+  ```
+
+  | Source | What it is |
+  |---|---|
+  | `rae` | The Real Academia Española's dictionary, through [rae-api.com](https://rae-api.com). Spanish words only. Its free tier allows 100 words a day; after that it is skipped until the next day. |
+  | `portail-lexical` | The CNRTL's [portail-lexical.fr](https://www.portail-lexical.fr). French words only. |
+  | `wiktionary` | Wiktionary, through [kaikki.org](https://kaikki.org)'s extracts: English Wiktionary for every language, plus the Spanish, French, German, Portuguese, Russian, Dutch, Japanese, Korean and Turkish Wiktionaries. |
+  | `model` | The language model writes one from what it knows. Always tried last, and the card labels it *Etymology · unverified*. |
+
+  Leave a source out to skip it, or use `"none"` (`etymology-sources = []`) for no
+  etymologies. Add `"model"` to get an etymology for every word, at about $0.0001 each.
+
+  Why not just the model? In a test on 25 Spanish words checked against the Real
+  Academia Española's dictionary, etymologies written from Wiktionary were never wrong
+  and covered 23 words (the RAE itself covered 19). Written by the model with no entry,
+  3 of 25 were confidently wrong, such as *matiz* "from Arabic *tamyīz*".
 
 ## Choosing what becomes a card
 
@@ -171,8 +173,8 @@ have not changed. Tag a note `edited` to protect all of it.
 ## Cost
 
 With `openai/gpt-6-luna` through OpenRouter, a card costs about $0.0006 (December 2026).
-That's one request for the card, plus one for the etymology in languages that have a
-dictionary source; every lookup of the same word shares that one. A thousand lookups
+That's one request for the card, plus one for the etymology when there is one; every
+lookup of the same word shares that one. A thousand lookups
 cost well under a dollar. A local model costs nothing.
 
 ## Privacy
@@ -184,8 +186,9 @@ The importer sends the following to the language model provider you choose:
 - the book title
 - the published translation, if there is one
 
-For etymologies it looks up the word (only the word) at the dictionary source for its
-language (see [Languages](#languages)). These are not official dictionary APIs. Set `dictionary = false` to turn that off.
+For etymologies it looks up the word (only the word) at the sources in
+`etymology-sources` (see [Languages](#languages)). These are not official dictionary
+APIs. Leave a source out to send nothing there.
 
 Nothing else leaves your computer, and the plugin itself sends nothing anywhere.
 
